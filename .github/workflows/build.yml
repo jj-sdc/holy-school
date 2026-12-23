@@ -2,7 +2,6 @@ name: Build Unsigned IPA
 
 on:
   push:
-    branches: [ main ]
     tags: [ "v*" ]
   workflow_dispatch:
 
@@ -11,12 +10,7 @@ permissions:
 
 jobs:
   build-ipa:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15-intel, macos-15, macos-latest]
-
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
@@ -51,7 +45,7 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HolyDiary-unsigned-ipa-${{ matrix.runner }}
+          name: HolyDiary-unsigned-ipa
           path: build/HolyDiary-unsigned.ipa
 
       - name: Publish GitHub Release (on version tag)
