@@ -1,0 +1,47 @@
+# --- Sensitive files & local dumps (NEVER commit) ---
+*.har
+api_schema*.txt
+datamart_schema.txt
+.env
+*.env
+.env.*
+*.p12
+*.cer
+*.key
+*.pem
+*.mobileprovision
+Secrets.swift
+Secrets.plist
+
+# --- Xcode / XcodeGen / macOS ---
+.DS_Store
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+*.ipa
+*.xcarchive
+*.dSYM.zip
+*.dSYM
+*.moved-aside
+*.hmap
+*.xccheckout
+*.xcscmblueprint
+
+# --- Swift Package Manager ---
+.build/
+.swiftpm/
+Packages/
+
+# --- Python (for max-bot later) ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# --- Windows / Editors ---
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

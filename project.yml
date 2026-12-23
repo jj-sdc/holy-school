@@ -1,0 +1,44 @@
+name: HolyDiary
+options:
+  bundleIdPrefix: com.jjsdc
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: NO
+
+targets:
+  HolyDiary:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: App/Sources
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: holy diary
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIBackgroundModes:
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.jjsdc.holydiary.keepalive
+        NSFaceIDUsageDescription: "Используется для защиты входа в дневник"
+        NSPhotoLibraryUsageDescription: "Используется для выбора обоев и фото к домашнему заданию"
+        NSCameraUsageDescription: "Используется для съёмки фото домашнего задания"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jjsdc.holydiary
+        PRODUCT_NAME: HolyDiary
+        TARGETED_DEVICE_FAMILY: "1"
