@@ -40,6 +40,8 @@ final class AppViewModel: ObservableObject {
         didBootstrap = true
 
         hasTOTPConfig = SilentAutoLoginCoordinator.hasStoredCredentials
+        NotificationManager.shared.configure()
+        Task { await NotificationManager.shared.syncCloudEvents(store: LocalUserStore.shared) }
 
         // Сеть грузим фоном, чтобы не тормозить приветствие и интерфейс
         if KeychainManager.shared.hasActiveSessionCookie() {
@@ -113,10 +115,13 @@ final class AppViewModel: ObservableObject {
         }
 
         do {
+            let previous = snapshot
             let fresh = try await MySchoolAPIClient.shared.fetchFullSnapshot()
             snapshot = fresh
             isAuthenticated = true
             DiaryCacheStore.shared.saveSnapshot(fresh)
+            NotificationManager.shared.processSnapshotDiff(old: previous, new: fresh, store: LocalUserStore.shared)
+            Task { await NotificationManager.shared.syncCloudEvents(store: LocalUserStore.shared) }
             statusMessage = nil
             triggerHaptic(.success)
         } catch let apiError as MySchoolAPIError {

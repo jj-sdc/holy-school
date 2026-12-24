@@ -112,6 +112,11 @@ private struct LocalUserPayload: Codable {
     var newYearModeEnabled: Bool = true
     var avatarFilename: String? = nil
     var passcodeHash: String? = nil
+    var notifyNewMarks: Bool? = nil
+    var notifyCancellations: Bool? = nil
+    var notifyUAV: Bool? = nil
+    var supabaseURL: String? = nil
+    var supabaseAnonKey: String? = nil
 }
 
 // MARK: - LocalUserStore
@@ -217,6 +222,30 @@ final class LocalUserStore: ObservableObject {
 
     // MARK: - New Year Mode
 
+    var notifyNewMarks: Bool {
+        get { payload.notifyNewMarks ?? true }
+        set { payload.notifyNewMarks = newValue; save() }
+    }
+
+    var notifyCancellations: Bool {
+        get { payload.notifyCancellations ?? true }
+        set { payload.notifyCancellations = newValue; save() }
+    }
+
+    var notifyUAV: Bool {
+        get { payload.notifyUAV ?? true }
+        set { payload.notifyUAV = newValue; save() }
+    }
+
+    var supabaseURL: String {
+        get { payload.supabaseURL ?? "https://fwtkoezubiottwpsklch.supabase.co" }
+        set { payload.supabaseURL = newValue; save() }
+    }
+
+    var supabaseAnonKey: String {
+        get { payload.supabaseAnonKey ?? "" }
+        set { payload.supabaseAnonKey = newValue; save() }
+    }
     var newYearModeEnabled: Bool {
         get { payload.newYearModeEnabled }
         set {

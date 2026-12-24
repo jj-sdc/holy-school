@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var store: LocalUserStore
+    @ObservedObject private var notifications = NotificationManager.shared
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: Int = 0
@@ -62,6 +63,15 @@ struct RootView: View {
                         homeworkBadge: cachedHomeworkBadge
                     )
                 }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if let uav = notifications.activeUAVAlert {
+                        UAVAlertBanner(event: uav) {
+                            withAnimation(.snappy) {
+                                notifications.activeUAVAlert = nil
+                            }
+                        }
+                    }
+                }
             } else {
                 LoginLandingView(viewModel: viewModel)
             }
@@ -120,7 +130,8 @@ struct RootView: View {
                 showWelcomeSplash = false
                 viewModel.lockImmediatelyIfNeeded()
             } else if newPhase == .active && wasInBackground {
-                wasInBackground = false
+                wasInBackground = false 
+                Task { await NotificationManager.shared.syncCloudEvents(store: store) }
                 if viewModel.isLocked {
                     Task { await viewModel.handleReturnFromBackground() }
                 } else {

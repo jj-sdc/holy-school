@@ -3,6 +3,7 @@ import SwiftUI
 struct DiaryTabView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var store: LocalUserStore
+    @ObservedObject private var notifications = NotificationManager.shared
     var onAvatarTap: () -> Void = {}
 
     @State private var selectedDate: Date = MySchoolDateHelper.startOfDay(Date())
@@ -195,7 +196,8 @@ struct DiaryTabView: View {
                             now: now,
                             isToday: isTodaySelected,
                             isNewYearMode: store.newYearModeEnabled,
-                            snowSeed: idx + 1
+                            snowSeed: idx + 1,
+                            cloudEvent: notifications.lessonEvent(for: selectedDate, subject: item.subjectTitle)
                         )
                     }
                     .buttonStyle(.plain)
@@ -396,6 +398,7 @@ private struct LessonRowCard: View {
     let isToday: Bool
     let isNewYearMode: Bool
     let snowSeed: Int
+    var cloudEvent: SchoolEventDTO? = nil
 
     private var isActiveNow: Bool {
         guard isToday, !item.lesson.isCancelled,
@@ -525,7 +528,24 @@ private struct LessonRowCard: View {
                     }
                 }
             }
-
+            if let cloudEvent {
+                let isCancel = cloudEvent.eventType == "lesson_cancel"
+                HStack(spacing: 6) {
+                    Image(systemName: isCancel ? "xmark.octagon.fill" : "arrow.triangle.2.circlepath")
+                        .font(.caption2)
+                    Text(cloudEvent.body?.isEmpty == false ? (cloudEvent.body ?? cloudEvent.title) : cloudEvent.title)
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .foregroundStyle(isCancel ? Color.red : Color.orange)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    (isCancel ? Color.red : Color.orange).opacity(0.1),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+            }
             if isActiveNow, let start = item.startDate, let end = item.endDate {
                 LiveActiveLessonProgressBar(start: start, end: end)
             }

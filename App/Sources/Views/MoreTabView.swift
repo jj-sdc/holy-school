@@ -177,7 +177,16 @@ struct MoreTabView: View {
                             subtitle: "Текст промпта для ДЗ"
                         )
                     }
-
+                    NavigationLink {
+                        NotificationsSettingsView(store: store)
+                    } label: {
+                        SettingsRowLabel(
+                            icon: "bell.badge.fill",
+                            color: .red,
+                            title: "Уведомления",
+                            subtitle: "Оценки, отмены и MAX"
+                        )
+                    }
                     Toggle(isOn: Binding(
                         get: { store.newYearModeEnabled },
                         set: { store.newYearModeEnabled = $0 }
