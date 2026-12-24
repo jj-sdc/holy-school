@@ -25,7 +25,6 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            // Фон + снежинки строго на заднем плане
             Color(.systemGroupedBackground)
                 .ignoresSafeArea()
 
@@ -99,7 +98,7 @@ struct RootView: View {
         .onAppear {
             triggerWelcomeIfReady()
         }
-            .environment(\.locale, Locale(identifier: "ru_RU"))
+        .environment(\.locale, Locale(identifier: "ru_RU"))
         .task {
             await viewModel.bootstrap()
         }
@@ -125,6 +124,7 @@ struct RootView: View {
                 }
             }
         }
+    }
 
     private func triggerWelcomeIfReady() {
         guard viewModel.isAuthenticated, !viewModel.isLocked, welcomePending else { return }
