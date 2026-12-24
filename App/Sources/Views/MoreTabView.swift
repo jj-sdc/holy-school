@@ -4,6 +4,7 @@ import SwiftUI
 struct MoreTabView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var store: LocalUserStore
+    @ObservedObject private var theme = ThemeManager.shared
     @Binding var showTOTPSetup: Bool
 
     @State private var avatarPickerItem: PhotosPickerItem?
@@ -29,6 +30,11 @@ struct MoreTabView: View {
         return cal.dateComponents([.day], from: startToday, to: startTarget).day
     }
 
+    private var knownSubjects: [String] {
+        let raw = viewModel.snapshot?.lessons.compactMap(\.subjectName) ?? []
+        return Array(Set(raw))
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -46,11 +52,11 @@ struct MoreTabView: View {
                                 } else {
                                     ZStack {
                                         Circle()
-                                            .fill(Color.accentColor.opacity(0.16))
+                                            .fill(theme.accentColor.opacity(0.16))
                                             .frame(width: 64, height: 64)
                                         Text(initialLetter)
-                                            .font(.system(size: 26, weight: .bold, design: .rounded))
-                                            .foregroundStyle(Color.accentColor)
+                                            .font(.system(size: 26, weight: .bold, design: theme.fontDesign))
+                                            .foregroundStyle(theme.accentColor)
                                     }
                                 }
 
@@ -58,7 +64,7 @@ struct MoreTabView: View {
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(.white)
                                     .padding(5)
-                                    .background(Color.accentColor, in: Circle())
+                                    .background(theme.accentColor, in: Circle())
                                     .overlay(Circle().strokeBorder(Color(.secondarySystemGroupedBackground), lineWidth: 2))
                             }
                         }
@@ -66,7 +72,7 @@ struct MoreTabView: View {
 
                         VStack(alignment: .leading, spacing: 4) {
                             Text(formattedName)
-                                .font(.system(.headline, design: .rounded, weight: .bold))
+                                .font(.system(.headline, design: theme.fontDesign, weight: .bold))
 
                             if let cls = viewModel.snapshot?.classes.first {
                                 let school = cls.shortName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -146,6 +152,17 @@ struct MoreTabView: View {
                 // Отдельные окна настроек
                 Section("Настройки") {
                     NavigationLink {
+                        AppearanceSettingsView(theme: theme, subjects: knownSubjects)
+                    } label: {
+                        SettingsRowLabel(
+                            icon: "paintpalette.fill",
+                            color: .pink,
+                            title: "Внешка и тема",
+                            subtitle: "\(theme.config.backgroundStyle.rawValue) · \(theme.config.cardStyle.rawValue)"
+                        )
+                    }
+
+                    NavigationLink {
                         BellsSettingsView(store: store)
                     } label: {
                         SettingsRowLabel(
@@ -177,6 +194,7 @@ struct MoreTabView: View {
                             subtitle: "Текст промпта для ДЗ"
                         )
                     }
+
                     NavigationLink {
                         NotificationsSettingsView(store: store)
                     } label: {
@@ -187,6 +205,7 @@ struct MoreTabView: View {
                             subtitle: "Оценки, отмены и MAX"
                         )
                     }
+
                     Toggle(isOn: Binding(
                         get: { store.newYearModeEnabled },
                         set: { store.newYearModeEnabled = $0 }
@@ -223,7 +242,7 @@ struct MoreTabView: View {
                         }
                     }
 
-                   Button {
+                    Button {
                         viewModel.needsManualLogin = false
                         showTOTPSetup = true
                     } label: {

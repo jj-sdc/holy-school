@@ -4,6 +4,7 @@ import UIKit
 struct DiaryTabView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var store: LocalUserStore
+    @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var notifications = NotificationManager.shared
     var onAvatarTap: () -> Void = {}
 
@@ -14,6 +15,7 @@ struct DiaryTabView: View {
     @State private var slideDirection: Int = 1
     @State private var dragOffset: CGFloat = 0
     @State private var isHorizontalDragging = false
+    @State private var lastSwipeEndedAt: Date = .distantPast
 
     private var calendar: Calendar { MySchoolDateHelper.calendar }
 
@@ -48,13 +50,17 @@ struct DiaryTabView: View {
                 dragOffset = max(-90, min(90, dx * 0.32))
             }
             .onEnded { value in
+                let wasDragging = isHorizontalDragging
+                if wasDragging {
+                    lastSwipeEndedAt = Date()
+                }
                 defer {
                     isHorizontalDragging = false
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
                         dragOffset = 0
                     }
                 }
-                guard isHorizontalDragging else { return }
+                guard wasDragging else { return }
                 let dx = value.translation.width
                 let predicted = value.predictedEndTranslation.width
                 if dx < -55 || predicted < -140 {
@@ -73,12 +79,13 @@ struct DiaryTabView: View {
                         selectedDate: selectedDate,
                         weekDates: weekDates,
                         lessonDayKeys: cachedLessonDayKeys,
+                        theme: theme,
                         onSelectDate: selectDate,
                         onShiftWeek: shiftWeek
                     )
 
                     if let error = viewModel.errorMessage {
-                        CompactErrorBanner(message: error)
+                        CompactErrorBanner(message: error, theme: theme)
                     }
 
                     Group {
@@ -131,11 +138,11 @@ struct DiaryTabView: View {
                             } else {
                                 ZStack {
                                     Circle()
-                                        .fill(Color.accentColor.opacity(0.16))
+                                        .fill(theme.accentColor.opacity(0.16))
                                         .frame(width: 34, height: 34)
                                     Text(userInitial)
-                                        .font(.system(.headline, design: .rounded, weight: .bold))
-                                        .foregroundStyle(Color.accentColor)
+                                        .font(.system(.headline, design: theme.fontDesign, weight: .bold))
+                                        .foregroundStyle(theme.accentColor)
                                 }
                             }
                         }
@@ -234,11 +241,11 @@ struct DiaryTabView: View {
     @ViewBuilder
     private func lessonsList(items: [ScheduleLessonItem], now: Date) -> some View {
         if items.isEmpty {
-            EmptyDayCard()
+            EmptyDayCard(theme: theme)
         } else {
             let timerState = isTodaySelected ? DiaryAnalyticsEngine.timerState(for: items, now: now) : .noLessonsToday
 
-            LazyVStack(spacing: 10) {
+            LazyVStack(spacing: theme.listSpacing) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                     if isTodaySelected {
                         if case .inBreak(let next, let startsAt, _) = timerState, next.id == item.id {
@@ -259,11 +266,16 @@ struct DiaryTabView: View {
                     }
 
                     Button {
+                        guard !isHorizontalDragging,
+                              Date().timeIntervalSince(lastSwipeEndedAt) > 0.35 else {
+                            return
+                        }
                         selectedLesson = item
                     } label: {
                         LessonRowCard(
                             item: item,
                             thresholds: store.gradeThresholds,
+                            theme: theme,
                             now: now,
                             isToday: isTodaySelected,
                             isNewYearMode: store.newYearModeEnabled,
@@ -307,6 +319,7 @@ private struct WeekStripCard: View {
     let selectedDate: Date
     let weekDates: [Date]
     let lessonDayKeys: Set<String>
+    @ObservedObject var theme: ThemeManager
     let onSelectDate: (Date) -> Void
     let onShiftWeek: (Int) -> Void
 
@@ -339,16 +352,16 @@ private struct WeekStripCard: View {
                                 .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
 
                             Text("\(calendar.component(.day, from: date))")
-                                .font(.system(.subheadline, design: .rounded, weight: isSelected || isToday ? .bold : .semibold))
+                                .font(.system(.subheadline, design: theme.fontDesign, weight: isSelected || isToday ? .bold : .semibold))
                                 .foregroundStyle(
-                                    isSelected ? Color.white : (isToday ? Color.accentColor : Color.primary)
+                                    isSelected ? Color.white : (isToday ? theme.accentColor : theme.primaryTextColor)
                                 )
 
                             Circle()
                                 .fill(
                                     isSelected
                                     ? Color.white
-                                    : (hasLessons ? Color.accentColor.opacity(0.55) : Color.clear)
+                                    : (hasLessons ? theme.accentColor.opacity(0.55) : Color.clear)
                                 )
                                 .frame(width: 4, height: 4)
                         }
@@ -356,7 +369,7 @@ private struct WeekStripCard: View {
                         .padding(.vertical, 8)
                         .background(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(isSelected ? Color.accentColor : (isToday ? Color.accentColor.opacity(0.1) : Color.clear))
+                                .fill(isSelected ? theme.accentColor : (isToday ? theme.accentColor.opacity(0.1) : Color.clear))
                         )
                     }
                     .buttonStyle(.plain)
@@ -374,14 +387,7 @@ private struct WeekStripCard: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
+        .themedCard(theme)
     }
 }
 
@@ -426,13 +432,14 @@ private struct LiveBreakPill: View {
 
 private struct CompactErrorBanner: View {
     let message: String
+    @ObservedObject var theme: ThemeManager
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "wifi.exclamationmark")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.orange)
-            Text(message.contains("timed out") ? "Госуслуги не отвечают (проверь Direct в VPN)" : message)
+            Text(message.contains("timed out") ? "Госуслуги снова сдохли нахуй (проверь Direct в VPN)" : message)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -440,14 +447,7 @@ private struct CompactErrorBanner: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.orange.opacity(0.1))
-        )
+        .themedCard(theme, strokeColor: Color.orange.opacity(0.3))
     }
 }
 
@@ -456,6 +456,7 @@ private struct CompactErrorBanner: View {
 private struct LessonRowCard: View {
     let item: ScheduleLessonItem
     let thresholds: GradeThresholds
+    @ObservedObject var theme: ThemeManager
     let now: Date
     let isToday: Bool
     let isNewYearMode: Bool
@@ -475,8 +476,15 @@ private struct LessonRowCard: View {
         return now >= end
     }
 
+    private var displayTitle: String {
+        if let emoji = theme.emoji(for: item.subjectTitle) {
+            return "\(emoji) \(item.subjectTitle)"
+        }
+        return item.subjectTitle
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: theme.config.compactMode ? 7 : 10) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(spacing: 5) {
                     ZStack {
@@ -490,28 +498,28 @@ private struct LessonRowCard: View {
                                 .foregroundStyle(.secondary)
                         } else {
                             Text("\(item.lessonNumber)")
-                                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                                .font(.system(.subheadline, design: theme.fontDesign, weight: .bold))
                                 .foregroundStyle(badgeForeground)
                         }
                     }
 
                     VStack(spacing: 1) {
                         Text(item.startTimeText)
-                            .font(.system(.caption2, design: .rounded, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(isActiveNow ? Color.accentColor : Color.secondary)
+                            .font(.system(.caption2, design: theme.fontDesign, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(isActiveNow ? theme.accentColor : Color.secondary)
                         Text(item.endTimeText)
-                            .font(.system(.caption2, design: .rounded).monospacedDigit())
+                            .font(.system(.caption2, design: theme.fontDesign).monospacedDigit())
                             .foregroundStyle(.tertiary)
                     }
                 }
                 .frame(width: 40)
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: theme.config.compactMode ? 3 : 5) {
                     HStack(alignment: .center, spacing: 6) {
-                        Text(item.subjectTitle)
-                            .font(.system(.headline, design: .rounded, weight: .bold))
+                        Text(displayTitle)
+                            .font(.system(.headline, design: theme.fontDesign, weight: .bold))
                             .strikethrough(item.lesson.isCancelled, color: .red)
-                            .foregroundStyle(item.lesson.isCancelled ? Color.secondary : Color.primary)
+                            .foregroundStyle(item.lesson.isCancelled ? Color.secondary : theme.primaryTextColor)
                             .lineLimit(1)
 
                         if let room = item.resolvedRoom {
@@ -521,9 +529,9 @@ private struct LessonRowCard: View {
                                 .padding(.vertical, 3)
                                 .background(
                                     Capsule()
-                                        .fill(isActiveNow ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill))
+                                        .fill(isActiveNow ? theme.accentColor.opacity(0.16) : Color(.tertiarySystemFill))
                                 )
-                                .foregroundStyle(isActiveNow ? Color.accentColor : Color.secondary)
+                                .foregroundStyle(isActiveNow ? theme.accentColor : Color.secondary)
                         }
                     }
 
@@ -538,13 +546,13 @@ private struct LessonRowCard: View {
                         let allDone = item.homeworks.allSatisfy(\.isCompleted)
                         HStack(alignment: .top, spacing: 7) {
                             RoundedRectangle(cornerRadius: 2)
-                                .fill(allDone ? Color.green.opacity(0.6) : Color.accentColor.opacity(0.5))
+                                .fill(allDone ? Color.green.opacity(0.6) : theme.accentColor.opacity(0.5))
                                 .frame(width: 3)
                                 .padding(.vertical, 2)
 
                             Text(firstHw.cleanDescription)
                                 .font(.caption)
-                                .foregroundStyle(allDone ? Color.secondary : Color.primary.opacity(0.88))
+                                .foregroundStyle(allDone ? Color.secondary : theme.primaryTextColor.opacity(0.88))
                                 .strikethrough(allDone)
                                 .lineLimit(2)
                         }
@@ -579,7 +587,7 @@ private struct LessonRowCard: View {
                 VStack(alignment: .trailing, spacing: 6) {
                     if item.lesson.isSkipped {
                         Text("Н")
-                            .font(.system(.subheadline, design: .rounded, weight: .bold))
+                            .font(.system(.subheadline, design: theme.fontDesign, weight: .bold))
                             .frame(width: 30, height: 30)
                             .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                             .foregroundStyle(.orange)
@@ -609,48 +617,43 @@ private struct LessonRowCard: View {
                 )
             }
             if isActiveNow, let start = item.startDate, let end = item.endDate {
-                LiveActiveLessonProgressBar(start: start, end: end)
+                LiveActiveLessonProgressBar(start: start, end: end, tint: theme.progressColor)
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(
-                    isActiveNow ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.06),
-                    lineWidth: isActiveNow ? 1.5 : 1
-                )
+        .padding(theme.cardPadding)
+        .themedCard(
+            theme,
+            strokeColor: isActiveNow ? theme.accentColor.opacity(0.75) : nil,
+            lineWidth: isActiveNow ? 1.5 : 1
         )
         .opacity(item.lesson.isCancelled ? 0.55 : (isFinished ? 0.48 : 1.0))
         .overlay {
             if isFinished && isNewYearMode {
                 SnowfallOverlayView(density: 4, seedOffset: snowSeed)
                     .opacity(0.6)
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius, style: .continuous))
             }
         }
     }
 
     private var badgeBackground: Color {
         if item.lesson.isCancelled { return Color.red.opacity(0.14) }
-        if isActiveNow { return Color.accentColor }
+        if isActiveNow { return theme.accentColor }
         if isFinished { return Color(.tertiarySystemFill) }
-        return Color.accentColor.opacity(0.12)
+        return theme.accentColor.opacity(0.12)
     }
 
     private var badgeForeground: Color {
         if item.lesson.isCancelled { return .red }
         if isActiveNow { return .white }
-        return Color.accentColor
+        return theme.accentColor
     }
 }
 
 private struct LiveActiveLessonProgressBar: View {
     let start: Date
     let end: Date
+    let tint: Color
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1.0)) { context in
@@ -665,24 +668,24 @@ private struct LiveActiveLessonProgressBar: View {
                 HStack {
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(Color.accentColor)
+                            .fill(tint)
                             .frame(width: 6, height: 6)
                         Text("Идёт · прошло \(elapsedMin) мин")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(tint)
                     }
                     Spacer()
                     Text("осталось \(remText)")
                         .font(.caption2.monospacedDigit().weight(.bold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(tint)
                 }
 
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.accentColor.opacity(0.16))
+                            .fill(tint.opacity(0.16))
                         Capsule()
-                            .fill(Color.accentColor)
+                            .fill(tint)
                             .frame(width: max(8, geo.size.width * progress))
                     }
                 }
@@ -692,7 +695,7 @@ private struct LiveActiveLessonProgressBar: View {
             .padding(.vertical, 8)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.08))
+                    .fill(tint.opacity(0.08))
             )
         }
     }
@@ -701,12 +704,13 @@ private struct LiveActiveLessonProgressBar: View {
 struct MarkBadgeView: View {
     let mark: MarkDTO
     let thresholds: GradeThresholds
+    @ObservedObject private var theme = ThemeManager.shared
 
     var body: some View {
-        let color = mark.numericValue.map { thresholds.color(for: $0) } ?? .secondary
+        let color = mark.numericValue.map { theme.gradeColor(for: $0) } ?? .secondary
         ZStack(alignment: .bottomTrailing) {
             Text(mark.markValue1?.value ?? "?")
-                .font(.system(.headline, design: .rounded, weight: .bold))
+                .font(.system(.headline, design: theme.fontDesign, weight: .bold))
                 .frame(width: 32, height: 32)
                 .background(color.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .foregroundStyle(color)
@@ -743,26 +747,22 @@ private struct BadgePill: View {
 }
 
 private struct EmptyDayCard: View {
+    @ObservedObject var theme: ThemeManager
+
     var body: some View {
         VStack(spacing: 10) {
             Image(systemName: "sun.max.fill")
                 .font(.system(size: 36))
                 .foregroundStyle(.orange.opacity(0.85))
             Text("Уроков нет")
-                .font(.system(.headline, design: .rounded, weight: .bold))
+                .font(.system(.headline, design: theme.fontDesign, weight: .bold))
+                .foregroundStyle(theme.primaryTextColor)
             Text("Отдыхай или выбери другой день сверху.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 52)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
+        .themedCard(theme)
     }
 }

@@ -3,27 +3,29 @@ import UIKit
 
 struct RootView: View {
     @ObservedObject var viewModel: AppViewModel
-    @ObservedObject private var store: LocalUserStore
+    @ObservedObject private var store = LocalUserStore.shared
+    @ObservedObject private var theme = ThemeManager.shared
     @ObservedObject private var notifications = NotificationManager.shared
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: Int = 0
     @State private var cachedHomeworkBadge: Int = 0
+    @State private var lastFiveCount: Int? = nil
+    @State private var showConfetti = false
+    @State private var confettiTriggerId = UUID()
     @State private var showTOTPSetup = false
     @State private var showWelcomeSplash = false
     @State private var welcomePending = true
     @State private var wasInBackground = false
     @State private var welcomeDismissTask: Task<Void, Never>?
 
-    init(viewModel: AppViewModel, store: LocalUserStore = .shared) {
+    init(viewModel: AppViewModel) {
         self.viewModel = viewModel
-        self.store = store
     }
 
     var body: some View {
         ZStack {
-            Color(.systemGroupedBackground)
-                .ignoresSafeArea()
+            AppThemeBackgroundView(theme: theme)
 
             if store.newYearModeEnabled {
                 SnowfallOverlayView(density: 28)
@@ -36,33 +38,31 @@ struct RootView: View {
                         viewModel: viewModel,
                         store: store,
                         onAvatarTap: {
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                                selectedTab = 3
-                            }
+                            selectedTab = 3
                         }
                     )
-                    .tabPageStyle(isActive: selectedTab == 0, delta: 0 - selectedTab)
+                    .tabPageStyle(isActive: selectedTab == 0)
 
                     HomeworkTabView(viewModel: viewModel, store: store)
-                        .tabPageStyle(isActive: selectedTab == 1, delta: 1 - selectedTab)
+                        .tabPageStyle(isActive: selectedTab == 1)
 
                     GradesTabView(viewModel: viewModel, store: store)
-                        .tabPageStyle(isActive: selectedTab == 2, delta: 2 - selectedTab)
+                        .tabPageStyle(isActive: selectedTab == 2)
 
                     MoreTabView(
                         viewModel: viewModel,
                         store: store,
                         showTOTPSetup: $showTOTPSetup
                     )
-                    .tabPageStyle(isActive: selectedTab == 3, delta: 3 - selectedTab)
+                    .tabPageStyle(isActive: selectedTab == 3)
                 }
-                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: selectedTab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea(.container, edges: .bottom)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    FloatingTabBar(
+                    AdaptiveTabBar(
                         selectedTab: $selectedTab,
-                        homeworkBadge: cachedHomeworkBadge
+                        homeworkBadge: cachedHomeworkBadge,
+                        theme: theme
                     )
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -76,6 +76,13 @@ struct RootView: View {
                 }
             } else {
                 LoginLandingView(viewModel: viewModel)
+            }
+
+            if showConfetti {
+                ConfettiBurstOverlay(seedId: confettiTriggerId)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .zIndex(15)
             }
 
             if showWelcomeSplash && !viewModel.isLocked {
@@ -96,6 +103,7 @@ struct RootView: View {
                     .zIndex(20)
             }
         }
+        .tint(theme.accentColor)
         .sheet(isPresented: $viewModel.needsManualLogin) {
             WebLoginSheetView(viewModel: viewModel)
         }
@@ -104,10 +112,12 @@ struct RootView: View {
         }
         .onAppear {
             recomputeBadge()
+            lastFiveCount = currentFiveMarksCount()
             triggerWelcomeIfReady()
         }
         .onChange(of: viewModel.snapshot?.fetchedAt) { _, _ in
             recomputeBadge()
+            checkNewFivesForConfetti()
         }
         .onReceive(store.objectWillChange) { _ in
             Task { @MainActor in
@@ -137,6 +147,22 @@ struct RootView: View {
                     Task { await viewModel.handleReturnFromBackground() }
                 }
             }
+        }
+    }
+
+    private func currentFiveMarksCount() -> Int {
+        viewModel.snapshot?.marks.filter { $0.numericValue == 5 }.count ?? 0
+    }
+
+    private func checkNewFivesForConfetti() {
+        let count = currentFiveMarksCount()
+        defer { lastFiveCount = count }
+        guard theme.config.confettiOnFive, let prev = lastFiveCount, count > prev else { return }
+        confettiTriggerId = UUID()
+        showConfetti = true
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+            showConfetti = false
         }
     }
 
@@ -170,22 +196,22 @@ struct RootView: View {
 }
 
 private extension View {
-    func tabPageStyle(isActive: Bool, delta: Int) -> some View {
+    func tabPageStyle(isActive: Bool) -> some View {
         self
             .opacity(isActive ? 1 : 0)
-            .scaleEffect(isActive ? 1.0 : 0.97)
-            .offset(x: isActive ? 0 : (delta < 0 ? -24 : 24))
             .allowsHitTesting(isActive)
             .accessibilityHidden(!isActive)
             .zIndex(isActive ? 1 : 0)
+            .animation(.easeOut(duration: 0.16), value: isActive)
     }
 }
 
-// MARK: - Floating Glass Tab Bar
+// MARK: - Adaptive Tab Bar (Pill / Classic)
 
-private struct FloatingTabBar: View {
+private struct AdaptiveTabBar: View {
     @Binding var selectedTab: Int
     let homeworkBadge: Int
+    @ObservedObject var theme: ThemeManager
     @Namespace private var tabHighlight
 
     private let items: [(tag: Int, title: String, icon: String)] = [
@@ -196,13 +222,15 @@ private struct FloatingTabBar: View {
     ]
 
     var body: some View {
+        let isClassic = theme.config.tabBarStyle == .classic
+
         HStack(spacing: 4) {
             ForEach(items, id: \.tag) { item in
                 let isSelected = selectedTab == item.tag
 
                 Button {
                     guard selectedTab != item.tag else { return }
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) {
                         selectedTab = item.tag
                     }
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -225,16 +253,16 @@ private struct FloatingTabBar: View {
                         }
 
                         Text(item.title)
-                            .font(.system(size: 10, weight: isSelected ? .bold : .medium, design: .rounded))
+                            .font(.system(size: 10, weight: isSelected ? .bold : .medium, design: theme.fontDesign))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isSelected ? theme.accentColor : Color.secondary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, isClassic ? 7 : 8)
                     .background {
-                        if isSelected {
+                        if isSelected && !isClassic {
                             Capsule()
-                                .fill(Color.accentColor.opacity(0.13))
+                                .fill(theme.accentColor.opacity(0.14))
                                 .matchedGeometryEffect(id: "ACTIVE_TAB_PILL", in: tabHighlight)
                         }
                     }
@@ -242,16 +270,73 @@ private struct FloatingTabBar: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.09), radius: 14, y: 5)
-        .padding(.horizontal, 18)
-        .padding(.bottom, 6)
+        .padding(.horizontal, isClassic ? 8 : 8)
+        .padding(.vertical, isClassic ? 4 : 6)
+        .background {
+            if isClassic {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .ignoresSafeArea(edges: .bottom)
+            } else {
+                Capsule()
+                    .fill(.ultraThinMaterial)
+            }
+        }
+        .overlay(alignment: .top) {
+            if isClassic {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 0.5)
+            }
+        }
+        .overlay {
+            if !isClassic {
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            }
+        }
+        .shadow(color: isClassic ? .clear : Color.black.opacity(0.09), radius: 14, y: 5)
+        .padding(.horizontal, isClassic ? 0 : 18)
+        .padding(.bottom, isClassic ? 0 : 6)
+    }
+}
+
+// MARK: - Confetti Overlay
+
+private struct ConfettiBurstOverlay: View {
+    let seedId: UUID
+    @State private var startDate = Date()
+
+    private let colors: [Color] = [.green, .yellow, .blue, .pink, .orange, .purple, .mint]
+
+    var body: some View {
+        TimelineView(.animation) { context in
+            let elapsed = context.date.timeIntervalSince(startDate)
+            Canvas { ctx, size in
+                guard elapsed >= 0, elapsed <= 2.4 else { return }
+                let progress = elapsed / 2.4
+                let opacity = max(0, 1.0 - max(0, (progress - 0.65) / 0.35))
+
+                for i in 0..<42 {
+                    let s = Double((i * 73 + seedId.hashValue) & 0x7FFF)
+                    let xNorm = (s.truncatingRemainder(dividingBy: 1000)) / 1000.0
+                    let speed = 0.6 + ((s / 17.0).truncatingRemainder(dividingBy: 100)) / 100.0
+                    let sway = sin(elapsed * 4.0 + Double(i)) * 22.0
+                    let x = xNorm * size.width + sway
+                    let y = -20 + elapsed * (260 * speed) + 120 * elapsed * elapsed * 0.25
+                    let w: CGFloat = (i % 2 == 0) ? 9 : 6
+                    let h: CGFloat = (i % 3 == 0) ? 5 : 9
+
+                    var copy = ctx
+                    copy.opacity = opacity
+                    copy.translateBy(x: x, y: y)
+                    copy.rotate(by: .radians(elapsed * (3.0 + Double(i % 4))))
+                    let rect = CGRect(x: -w / 2, y: -h / 2, width: w, height: h)
+                    copy.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(colors[i % colors.count]))
+                }
+            }
+        }
+        .onAppear { startDate = Date() }
     }
 }
 
@@ -271,7 +356,7 @@ private struct LoginLandingView: View {
             VStack(spacing: 8) {
                 Text("holy diary")
                     .font(.largeTitle.bold())
-                Text("Твои данные и куки хранятся строго локально в Keychain на айфоне.")
+                Text("Потому что ориг «Моя школа» — ебучий симулятор крутилки. Твои куки лежат строго в Keychain на айфоне.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -291,7 +376,7 @@ private struct LoginLandingView: View {
             Button {
                 viewModel.needsManualLogin = true
             } label: {
-                Text("Войти через Госуслуги")
+                Text("Войди бля в госс хуйню")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
@@ -308,7 +393,7 @@ private struct LoginLandingView: View {
 private struct WebLoginSheetView: View {
     @ObservedObject var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
-    @State private var webStatus = "Войди в Госуслуги"
+    @State private var webStatus = "Терпим Госуслуги, сука, ещё разок..."
 
     var body: some View {
         NavigationStack {
@@ -332,7 +417,7 @@ private struct WebLoginSheetView: View {
                     }
                 )
             }
-            .navigationTitle("Вход в Госуслуги")
+            .navigationTitle("Вход (не сдохни)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -359,7 +444,7 @@ private struct TOTPSetupSheetView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(footer: Text("Всё хранится только в iOS Keychain на этом устройстве и используется для автообновления сессии при 401.")) {
+                Section(footer: Text("Строго в Keychain. Чтобы эта контора больше не выкидывала тебя посреди урока, когда у них опять отвалится жопа.")) {
                     TextField("Логин Госуслуг (телефон/почта)", text: $login)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
