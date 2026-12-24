@@ -163,13 +163,15 @@ enum AskRiskLevel: Int, Comparable, Sendable {
 
 struct AskRadarItem: Identifiable, Hashable, Sendable {
     let id: String
+    let lessonNumber: Int
+    let timeText: String
+    let room: String?
     let subjectName: String
     let score: Int
     let level: AskRiskLevel
     let markCount: Int
     let daysSinceLastMark: Int?
     let average: Double?
-    let hasUpcomingLesson: Bool
     let reasons: [String]
 }
 
@@ -541,7 +543,6 @@ enum DiaryAnalyticsEngine {
         let weeklyFreqs = weeklyLessonFrequencies(in: snapshot)
 
         var allSubjects = Set(marksBySubject.keys).union(periodMarksMap.keys)
-        // Подмешиваем предметы из расписания (даже если 0 оценок), чтобы показывать неаттестацию
         if isPeriodStarted {
             allSubjects.formUnion(weeklyFreqs.keys)
         }
@@ -557,10 +558,10 @@ enum DiaryAnalyticsEngine {
             let freq = weeklyFreqs[subject]
             let gradedCount = list.filter { $0.numericValue != nil }.count
 
-            // Правило неаттестации: 1..3 урока/нед -> минимум freq * 3 оценок; >3 уроков/нед -> не показываем
+            // Неаттестация только для предметов 1–2 раза в неделю (1 -> 3 оц., 2 -> 6 оц.)
             var missingMarks: Int? = nil
             if period != nil, isPeriodStarted, !hasFinalMark,
-               let freq, (1...3).contains(freq) {
+               let freq, (1...2).contains(freq) {
                 let required = freq * 3
                 if gradedCount < required {
                     missingMarks = required - gradedCount
@@ -588,91 +589,86 @@ enum DiaryAnalyticsEngine {
         return avgs.reduce(0, +) / Double(avgs.count)
     }
 
-    // MARK: - Ask Radar
+    // MARK: - Schedule-based Ask Radar
 
+    @MainActor
     static func askRadar(
+        for date: Date,
         in snapshot: DiarySnapshot?,
-        thresholds: GradeThresholds,
+        store: LocalUserStore,
         now: Date = Date()
     ) -> [AskRadarItem] {
         guard let snapshot else { return [] }
 
-        let currentPeriod = activePeriod(in: snapshot, at: now)
+        let thresholds = store.gradeThresholds
+        let currentPeriod = activePeriod(in: snapshot, at: date) ?? activePeriod(in: snapshot, at: now)
         let summaries = subjectSummaries(in: snapshot, period: currentPeriod, now: now)
+        let summaryMap = Dictionary(uniqueKeysWithValues: summaries.map { ($0.subjectName.lowercased(), $0) })
 
+        let scheduledLessons = lessons(for: date, in: snapshot, store: store)
         let cal = MySchoolDateHelper.calendar
-        let todayStart = cal.startOfDay(for: now)
-        let horizonEnd = cal.date(byAdding: .day, value: 2, to: todayStart) ?? now
+        let refDay = cal.startOfDay(for: date)
 
-        var upcomingSubjects = Set<String>()
-        var allScheduledSubjects = Set<String>()
+        return scheduledLessons.compactMap { item -> AskRadarItem? in
+            guard !item.lesson.isCancelled else { return nil }
 
-        for lesson in snapshot.lessons where !lesson.isCancelled {
-            let name = cleanSubjectName(lesson.subjectName)
-            let lower = name.lowercased()
-            if isNonGradedActivity(name) || lower.contains("физкульт") {
-                continue
+            let subject = cleanSubjectName(item.lesson.subjectName)
+            let lower = subject.lowercased()
+            if isNonGradedActivity(subject) || lower.contains("физкульт") || lower.contains("физическ") {
+                return nil
             }
-            allScheduledSubjects.insert(name)
-            if let start = MySchoolDateHelper.parseDateTime(lesson.startDatetime),
-               start >= todayStart && start <= horizonEnd {
-                upcomingSubjects.insert(name)
-            }
-        }
 
-        let summaryMap = Dictionary(uniqueKeysWithValues: summaries.map { ($0.subjectName, $0) })
-        let subjects = allScheduledSubjects.union(summaryMap.keys)
-
-        return subjects.compactMap { subject -> AskRadarItem? in
-            if isNonGradedActivity(subject) { return nil }
-
-            let summary = summaryMap[subject]
+            let summary = summaryMap[lower]
             let count = summary?.markCount ?? 0
             let avg = summary?.weightedAverage
             let lastDate = summary?.latestMarkDate
             let daysSince: Int? = lastDate.flatMap {
-                cal.dateComponents([.day], from: cal.startOfDay(for: $0), to: todayStart).day
+                max(0, cal.dateComponents([.day], from: cal.startOfDay(for: $0), to: refDay).day ?? 0)
             }
-            let hasUpcoming = upcomingSubjects.contains(subject)
 
-            var score = 15
+            var score = 20
             var reasons: [String] = []
 
+            if let missing = summary?.missingMarksForAttestation {
+                score += 24
+                reasons.append("Неаттестация (не хватает \(missing))")
+            }
+
             if count == 0 {
-                score += 45
+                score += 40
                 reasons.append("Нет оценок в четверти")
             } else if count <= 2 {
-                score += 32
+                score += 28
                 reasons.append("Мало оценок (\(count))")
             } else if count == 3 {
-                score += 15
+                score += 12
                 reasons.append("Всего 3 оценки")
             }
 
             if let days = daysSince {
                 if days >= 14 {
-                    score += 30
+                    score += 28
                     reasons.append("Давно без оценок (\(days) дн.)")
-                } else if days >= 8 {
-                    score += 18
+                } else if days >= 7 {
+                    score += 16
                     reasons.append("Без оценок \(days) дн.")
                 } else if days <= 2 {
-                    score -= 15
-                    reasons.append("Недавно ставили оценку")
+                    score -= 18
+                    reasons.append("Недавно спрашивали")
                 }
             }
 
             if let avg {
                 let borders = [thresholds.five, thresholds.four, thresholds.three]
                 if borders.contains(where: { abs(avg - $0) <= 0.12 }) {
-                    score += 16
+                    score += 15
                     reasons.append(String(format: "Спорный балл (%.2f)", avg))
                 }
             }
 
-            if hasUpcoming {
-                score += 12
-                reasons.append("Урок в ближайшие 2 дня")
+            if !item.homeworks.isEmpty {
+                score += 8
+                reasons.append("Есть ДЗ на урок")
             }
 
             let clamped = min(99, max(5, score))
@@ -686,25 +682,37 @@ enum DiaryAnalyticsEngine {
             }
 
             if reasons.isEmpty {
-                reasons.append("Оценок достаточно")
+                reasons.append("Оценок хватает, шанс низкий")
             }
 
             return AskRadarItem(
-                id: subject,
+                id: item.id,
+                lessonNumber: item.lessonNumber,
+                timeText: item.timeRangeText,
+                room: item.resolvedRoom,
                 subjectName: subject,
                 score: clamped,
                 level: level,
                 markCount: count,
                 daysSinceLastMark: daysSince,
                 average: avg,
-                hasUpcomingLesson: hasUpcoming,
                 reasons: reasons
             )
         }
-        .sorted { lhs, rhs in
-            if lhs.score != rhs.score { return lhs.score > rhs.score }
-            return lhs.subjectName < rhs.subjectName
-        }
+    }
+
+    static func nextDayWithLessons(after date: Date, in snapshot: DiarySnapshot?) -> Date? {
+        guard let snapshot else { return nil }
+        let cal = MySchoolDateHelper.calendar
+        let start = cal.startOfDay(for: date)
+
+        let futureDates = snapshot.lessons
+            .filter { !$0.isCancelled }
+            .compactMap { MySchoolDateHelper.parseDate($0.startDatetime) }
+            .map { cal.startOfDay(for: $0) }
+            .filter { $0 > start }
+
+        return futureDates.min()
     }
 
     // MARK: - Helpers

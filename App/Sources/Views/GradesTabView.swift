@@ -15,6 +15,9 @@ struct GradesTabView: View {
     @State private var selectedPeriodTag: String = "ALL"
     @State private var didPickInitialPeriod = false
     @State private var selectedSubject: SubjectGradeSummary?
+    @State private var radarDate: Date = MySchoolDateHelper.startOfDay(Date())
+
+    private var calendar: Calendar { MySchoolDateHelper.calendar }
 
     private var studyPeriods: [StudyPeriodDTO] {
         DiaryAnalyticsEngine.studyPeriods(in: viewModel.snapshot)
@@ -46,8 +49,9 @@ struct GradesTabView: View {
 
     private var radarItems: [AskRadarItem] {
         DiaryAnalyticsEngine.askRadar(
+            for: radarDate,
             in: viewModel.snapshot,
-            thresholds: store.gradeThresholds
+            store: store
         )
     }
 
@@ -217,34 +221,108 @@ struct GradesTabView: View {
         }
     }
 
-    // MARK: - Ask Radar
+    // MARK: - Schedule Ask Radar
 
     private var radarContent: some View {
-        VStack(spacing: 12) {
+        let highRiskCount = radarItems.filter { $0.level == .high }.count
+
+        return VStack(spacing: 12) {
+            // Выбор дня расписания
             HStack(spacing: 10) {
-                Image(systemName: "scope")
-                    .font(.title3)
-                    .foregroundStyle(.red)
-                Text("Оценка шанса, что спросят: число оценок в четверти, давность последней, спорный балл и ближайшие уроки.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Button {
+                    shiftRadarDate(by: -1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, height: 34)
+                        .background(Color(.tertiarySystemFill), in: Circle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button {
+                    withAnimation(.snappy) {
+                        radarDate = MySchoolDateHelper.startOfDay(Date())
+                    }
+                } label: {
+                    VStack(spacing: 2) {
+                        Text(radarDayTitle(radarDate))
+                            .font(.system(.subheadline, design: .rounded, weight: .bold))
+                            .foregroundStyle(.primary)
+                        if !radarItems.isEmpty {
+                            Text(
+                                highRiskCount > 0
+                                ? "Опасно на \(highRiskCount) из \(radarItems.count) уроков"
+                                : "Спокойный день · \(radarItems.count) ур."
+                            )
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(highRiskCount > 0 ? Color.red : Color.green)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button {
+                    shiftRadarDate(by: 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, height: 34)
+                        .background(Color(.tertiarySystemFill), in: Circle())
+                }
+                .buttonStyle(.plain)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .fill(Color(.secondarySystemGroupedBackground))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
             )
             .padding(.horizontal, 16)
 
             if radarItems.isEmpty {
-                Text("Недостаточно данных для расчёта радара.")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 48)
+                VStack(spacing: 10) {
+                    Image(systemName: "sun.max.fill")
+                        .font(.system(size: 34))
+                        .foregroundStyle(.orange.opacity(0.85))
+                    Text("На этот день уроков нет")
+                        .font(.system(.headline, design: .rounded, weight: .bold))
+                    Text("Переключи день стрелками сверху.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if let nextSchool = DiaryAnalyticsEngine.nextDayWithLessons(after: radarDate, in: viewModel.snapshot) {
+                        Button("К ближайшему учебному дню") {
+                            withAnimation(.snappy) {
+                                radarDate = nextSchool
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .padding(.top, 4)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 44)
+                .padding(.horizontal, 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Color(.secondarySystemGroupedBackground))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                )
+                .padding(.horizontal, 16)
             } else {
                 LazyVStack(spacing: 10) {
                     ForEach(radarItems) { item in
@@ -254,6 +332,29 @@ struct GradesTabView: View {
                 .padding(.horizontal, 16)
             }
         }
+    }
+
+    private func shiftRadarDate(by days: Int) {
+        if let next = calendar.date(byAdding: .day, value: days, to: radarDate) {
+            withAnimation(.snappy) {
+                radarDate = calendar.startOfDay(for: next)
+            }
+        }
+    }
+
+    private static let radarDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "ru_RU")
+        df.dateFormat = "EEE, d MMM"
+        return df
+    }()
+
+    private func radarDayTitle(_ date: Date) -> String {
+        let formatted = Self.radarDateFormatter.string(from: date).capitalized
+        if calendar.isDateInToday(date) { return "Сегодня · \(formatted)" }
+        if calendar.isDateInTomorrow(date) { return "Завтра · \(formatted)" }
+        if calendar.isDateInYesterday(date) { return "Вчера · \(formatted)" }
+        return formatted
     }
 
     private func selectInitialPeriodIfNeeded() {
@@ -430,21 +531,32 @@ private struct AskRadarCard: View {
     let item: AskRadarItem
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center) {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("\(item.lessonNumber)")
+                    .font(.system(.subheadline, design: .rounded, weight: .bold))
+                    .frame(width: 30, height: 30)
+                    .background(item.level.color.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .foregroundStyle(item.level.color)
+
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.subjectName)
                         .font(.system(.headline, design: .rounded, weight: .bold))
                         .lineLimit(1)
 
-                    HStack(spacing: 8) {
-                        Text("Оценок: \(item.markCount)")
+                    HStack(spacing: 6) {
+                        Text(item.timeText)
+                            .monospacedDigit()
+                        if let room = item.room {
+                            Text("· каб. \(room)")
+                        }
                         if let avg = item.average {
-                            Text(String(format: "Ср: %.2f", avg))
+                            Text(String(format: "· %.2f", avg))
                         }
                     }
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 }
 
                 Spacer()
@@ -473,7 +585,10 @@ private struct AskRadarCard: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                .strokeBorder(
+                    item.level == .high ? Color.red.opacity(0.35) : Color.primary.opacity(0.06),
+                    lineWidth: 1
+                )
         )
     }
 }
