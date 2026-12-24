@@ -41,19 +41,23 @@ struct LessonDetailSheet: View {
                 VStack(spacing: 16) {
                     // Шапка урока
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             Text("\(item.lessonNumber)-й урок")
                                 .font(.caption.weight(.bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
                                 .background(Color.accentColor.opacity(0.14), in: Capsule())
                                 .foregroundStyle(Color.accentColor)
 
-                            Label(item.timeRangeText, systemImage: "clock")
+                            Text(item.timeRangeText)
                                 .font(.caption.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
 
-                            Spacer()
+                            Spacer(minLength: 4)
 
                             Button {
                                 roomInput = currentRoom ?? ""
@@ -66,6 +70,8 @@ struct LessonDetailSheet: View {
                                         .font(.caption2)
                                 }
                                 .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
                                 .background(Color(.tertiarySystemFill), in: Capsule())
@@ -389,41 +395,18 @@ private struct SectionHeaderLabel: View {
     }
 }
 
-    HStack(spacing: 6) {
-                            Text("\(item.lessonNumber)-й урок")
-                                .font(.caption.weight(.bold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                .foregroundStyle(Color.accentColor)
-
-                            Text(item.timeRangeText)
-                                .font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-
-                            Spacer(minLength: 4)
-
-                            Button {
-                                roomInput = currentRoom ?? ""
-                                showRoomAlert = true
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "door.left.hand.open")
-                                    Text(currentRoom.map { "каб. \($0)" } ?? "Кабинет")
-                                    Image(systemName: "pencil")
-                                        .font(.caption2)
-                                }
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color(.tertiarySystemFill), in: Capsule())
-                                .foregroundStyle(.primary)
-                            }
-                            .buttonStyle(.plain)
-                        }
+private extension View {
+    func detailCard() -> some View {
+        self
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+            )
+    }
+}
