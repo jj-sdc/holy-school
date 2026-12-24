@@ -95,16 +95,16 @@ struct DiaryTabView: View {
                                     )
                             } else {
                                 ZStack {
-                                    Circle()
-                                        .fill(Color.accentColor.opacity(0.16))
-                                        .frame(width: 40, height: 40))
-                                    Text(userInitial)
-                                        .font(.system(.headline, design: .rounded, weight: .bold))
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
+                            Circle()
+                                .fill(Color.accentColor.opacity(0.16))
+                                .frame(width: 40, height: 40)
+                            Text(userInitial)
+                                .font(.system(.headline, design: .rounded, weight: .bold))
+                                .foregroundStyle(Color.accentColor)
                         }
-                        .buttonStyle(.plain)
+                    }
+                }
+                .buttonStyle(.plain)
 
                         if !isTodaySelected {
                             Button("Сегодня") {
