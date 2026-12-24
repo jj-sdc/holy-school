@@ -210,7 +210,7 @@ private struct WeekStripCard: View {
                         VStack(spacing: 4) {
                             Text(shortDays[idx])
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
+                                .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
 
                             Text("\(calendar.component(.day, from: date))")
                                 .font(.system(.subheadline, design: .rounded, weight: isSelected || isToday ? .bold : .semibold))
@@ -429,7 +429,7 @@ private struct LessonRowCard: View {
 
                             Text(firstHw.cleanDescription)
                                 .font(.caption)
-                                .foregroundStyle(allDone ? .secondary : .primary.opacity(0.88))
+                                .foregroundStyle(allDone ? Color.secondary : Color.primary.opacity(0.88))
                                 .strikethrough(allDone)
                                 .lineLimit(2)
                         }

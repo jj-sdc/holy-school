@@ -310,7 +310,7 @@ private struct FilterChip: View {
                         .padding(.vertical, 2)
                         .background(
                             Capsule()
-                                .fill(isSelected ? .white.opacity(0.24) : (isWarning ? Color.red.opacity(0.15) : Color(.tertiarySystemFill)))
+                               .fill(isSelected ? Color.white.opacity(0.24) : (isWarning ? Color.red.opacity(0.15) : Color(.tertiarySystemFill)))
                         )
                         .foregroundStyle(isSelected ? .white : (isWarning ? .red : .secondary))
                 }
@@ -366,7 +366,7 @@ private struct HomeworkCardView: View {
                     Text(item.cleanDescription)
                         .font(.subheadline)
                         .strikethrough(item.isCompleted)
-                        .foregroundStyle(item.isCompleted ? .secondary : .primary.opacity(0.9))
+                        .foregroundStyle(item.isCompleted ? Color.secondary : Color.primary.opacity(0.9))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
