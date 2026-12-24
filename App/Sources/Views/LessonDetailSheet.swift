@@ -377,17 +377,44 @@ private struct SectionHeaderLabel: View {
     let icon: String
     let color: Color
 
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(color)
-            Text(title)
-                .font(.system(.subheadline, design: .rounded, weight: .bold))
-                .foregroundStyle(.secondary)
-        }
-    }
-}
+    HStack(spacing: 6) {
+                            Text("\(item.lessonNumber)-й урок")
+                                .font(.caption.weight(.bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
+
+                            Text(item.timeRangeText)
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+
+                            Spacer(minLength: 4)
+
+                            Button {
+                                roomInput = currentRoom ?? ""
+                                showRoomAlert = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "door.left.hand.open")
+                                    Text(currentRoom.map { "каб. \($0)" } ?? "Кабинет")
+                                    Image(systemName: "pencil")
+                                        .font(.caption2)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                                .foregroundStyle(.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
 
 private extension View {
     func detailCard() -> some View {

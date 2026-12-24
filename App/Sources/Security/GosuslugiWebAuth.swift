@@ -214,9 +214,9 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
-        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        let wv = WKWebView(frame: CGRect(x: -1000, y: 0, width: 390, height: 844), configuration: config)
         wv.navigationDelegate = self
-        wv.alpha = 0.01
+        wv.alpha = 0.001
         wv.isUserInteractionEnabled = false
         wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
@@ -224,8 +224,9 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
             .compactMap({ $0 as? UIWindowScene })
             .flatMap(\.windows)
             .first(where: \.isKeyWindow) {
-            window.addSubview(wv)
+            window.insertSubview(wv, at: 0)
         }
+
 
         self.webView = wv
         wv.load(URLRequest(url: GosuslugiCookieHelper.schoolURL))
@@ -324,13 +325,7 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
                 if (!loginInput || !passInput) return 'NO_FORM';
 
                 function setVal(el, val) {
-                    el.focus();
-                    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                    setter.call(el, val);
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                    el.blur();
-                }
+               
 
                 setVal(loginInput, \(loginLiteral));
                 setVal(passInput, \(passLiteral));
@@ -366,16 +361,7 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
             let fillTotpJS = """
             (function() {
                 function setVal(el, val) {
-                    el.focus();
-                    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-                    setter.call(el, val);
-                    try {
-                        el.dispatchEvent(new InputEvent('input', { data: val, inputType: 'insertText', bubbles: true }));
-                    } catch (e) {
-                        el.dispatchEvent(new Event('input', { bubbles: true }));
-                    }
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                }
+                
 
                 const code = \(codeLiteral);
                 const visible = Array.from(document.querySelectorAll('input')).filter(i => {

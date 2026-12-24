@@ -124,21 +124,27 @@ final class AppViewModel: ObservableObject {
             Task { await NotificationManager.shared.syncCloudEvents(store: LocalUserStore.shared) }
             statusMessage = nil
             triggerHaptic(.success)
+        } catch is CancellationError {
+            statusMessage = nil
         } catch let apiError as MySchoolAPIError {
             switch apiError {
             case .unauthorized, .missingCookies:
                 await handleUnauthorized()
             default:
-                errorMessage = apiError.localizedDescription
+                if !apiError.localizedDescription.lowercased().contains("cancelled") {
+                    errorMessage = apiError.localizedDescription
+                    triggerHaptic(.error)
+                }
                 statusMessage = nil
-                triggerHaptic(.error)
             }
         } catch {
-            errorMessage = error.localizedDescription
+            let ns = error as NSError
+            if ns.code != NSURLErrorCancelled && !error.localizedDescription.lowercased().contains("cancelled") {
+                errorMessage = error.localizedDescription
+                triggerHaptic(.error)
+            }
             statusMessage = nil
-            triggerHaptic(.error)
         }
-    }
 
     private func handleUnauthorized() async {
         if SilentAutoLoginCoordinator.hasStoredCredentials {

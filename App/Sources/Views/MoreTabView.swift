@@ -223,7 +223,8 @@ struct MoreTabView: View {
                         }
                     }
 
-                    Button {
+                   Button {
+                        viewModel.needsManualLogin = false
                         showTOTPSetup = true
                     } label: {
                         HStack {
@@ -236,6 +237,7 @@ struct MoreTabView: View {
                     }
 
                     Button("Перезайти через Госуслуги") {
+                        showTOTPSetup = false
                         viewModel.needsManualLogin = true
                     }
 
