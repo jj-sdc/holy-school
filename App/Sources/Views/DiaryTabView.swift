@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct DiaryTabView: View {
     @ObservedObject var viewModel: AppViewModel
@@ -10,6 +11,9 @@ struct DiaryTabView: View {
     @State private var selectedLesson: ScheduleLessonItem?
     @State private var cachedLessons: [ScheduleLessonItem] = []
     @State private var cachedLessonDayKeys: Set<String> = []
+    @State private var slideDirection: Int = 1
+    @State private var dragOffset: CGFloat = 0
+    @State private var isHorizontalDragging = false
 
     private var calendar: Calendar { MySchoolDateHelper.calendar }
 
@@ -32,14 +36,44 @@ struct DiaryTabView: View {
         return String(name.prefix(1)).uppercased()
     }
 
+    private var daySwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 24, coordinateSpace: .local)
+            .onChanged { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if !isHorizontalDragging {
+                    guard abs(dx) > abs(dy) * 1.4, abs(dx) > 16 else { return }
+                    isHorizontalDragging = true
+                }
+                dragOffset = max(-90, min(90, dx * 0.32))
+            }
+            .onEnded { value in
+                defer {
+                    isHorizontalDragging = false
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                        dragOffset = 0
+                    }
+                }
+                guard isHorizontalDragging else { return }
+                let dx = value.translation.width
+                let predicted = value.predictedEndTranslation.width
+                if dx < -55 || predicted < -140 {
+                    shiftDay(by: 1)
+                } else if dx > 55 || predicted > 140 {
+                    shiftDay(by: -1)
+                }
+            }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
                     WeekStripCard(
-                        selectedDate: $selectedDate,
+                        selectedDate: selectedDate,
                         weekDates: weekDates,
                         lessonDayKeys: cachedLessonDayKeys,
+                        onSelectDate: selectDate,
                         onShiftWeek: shiftWeek
                     )
 
@@ -47,18 +81,33 @@ struct DiaryTabView: View {
                         CompactErrorBanner(message: error)
                     }
 
-                    if isTodaySelected {
-                        TimelineView(.periodic(from: .now, by: 30.0)) { context in
-                            lessonsList(items: cachedLessons, now: context.date)
+                    Group {
+                        if isTodaySelected {
+                            TimelineView(.periodic(from: .now, by: 30.0)) { context in
+                                lessonsList(items: cachedLessons, now: context.date)
+                            }
+                        } else {
+                            lessonsList(items: cachedLessons, now: Date())
                         }
-                    } else {
-                        lessonsList(items: cachedLessons, now: Date())
                     }
+                    .id(MySchoolDateHelper.dayKey(for: selectedDate))
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: slideDirection >= 0 ? .trailing : .leading)
+                                .combined(with: .opacity),
+                            removal: .move(edge: slideDirection >= 0 ? .leading : .trailing)
+                                .combined(with: .opacity)
+                        )
+                    )
+                    .offset(x: dragOffset)
+                    .opacity(1.0 - min(0.18, abs(dragOffset) / 300.0))
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 100)
+                .contentShape(Rectangle())
             }
+            .simultaneousGesture(daySwipeGesture)
             .background(Color.clear)
             .navigationTitle(dayTitle(selectedDate))
             .navigationBarTitleDisplayMode(.large)
@@ -94,9 +143,7 @@ struct DiaryTabView: View {
 
                         if !isTodaySelected {
                             Button("Сегодня") {
-                                withAnimation(.snappy) {
-                                    selectedDate = MySchoolDateHelper.startOfDay(Date())
-                                }
+                                selectDate(Date())
                             }
                             .font(.subheadline.weight(.semibold))
                         }
@@ -139,6 +186,30 @@ struct DiaryTabView: View {
                     store: store
                 )
             }
+        }
+    }
+
+    private func selectDate(_ newDate: Date) {
+        let start = calendar.startOfDay(for: newDate)
+        guard start != selectedDate else { return }
+        slideDirection = start > selectedDate ? 1 : -1
+        let nextLessons = DiaryAnalyticsEngine.lessons(for: start, in: viewModel.snapshot, store: store)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            selectedDate = start
+            cachedLessons = nextLessons
+        }
+    }
+
+    private func shiftDay(by delta: Int) {
+        if let next = calendar.date(byAdding: .day, value: delta, to: selectedDate) {
+            selectDate(next)
+        }
+    }
+
+    private func shiftWeek(by delta: Int) {
+        if let next = calendar.date(byAdding: .weekOfYear, value: delta, to: selectedDate) {
+            selectDate(next)
         }
     }
 
@@ -218,14 +289,6 @@ struct DiaryTabView: View {
         }
     }
 
-    private func shiftWeek(by delta: Int) {
-        if let next = calendar.date(byAdding: .weekOfYear, value: delta, to: selectedDate) {
-            withAnimation(.snappy) {
-                selectedDate = calendar.startOfDay(for: next)
-            }
-        }
-    }
-
     private static let headerFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "ru_RU")
@@ -241,9 +304,10 @@ struct DiaryTabView: View {
 // MARK: - Week Strip Card
 
 private struct WeekStripCard: View {
-    @Binding var selectedDate: Date
+    let selectedDate: Date
     let weekDates: [Date]
     let lessonDayKeys: Set<String>
+    let onSelectDate: (Date) -> Void
     let onShiftWeek: (Int) -> Void
 
     private var calendar: Calendar { MySchoolDateHelper.calendar }
@@ -267,9 +331,7 @@ private struct WeekStripCard: View {
                     let hasLessons = lessonDayKeys.contains(MySchoolDateHelper.dayKey(for: date))
 
                     Button {
-                        withAnimation(.snappy) {
-                            selectedDate = calendar.startOfDay(for: date)
-                        }
+                        onSelectDate(date)
                     } label: {
                         VStack(spacing: 4) {
                             Text(shortDays[idx])
