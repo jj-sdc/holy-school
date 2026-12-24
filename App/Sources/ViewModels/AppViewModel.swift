@@ -4,10 +4,11 @@ import UIKit
 
 @MainActor
 final class AppViewModel: ObservableObject {
-    @Published var isAuthenticated: Bool = false
-    @Published var isLocked: Bool = false
+    @Published var isAuthenticated: Bool
+    @Published var isLocked: Bool
     @Published var isLoading: Bool = false
     @Published var needsManualLogin: Bool = false
+    @Published var faceIDNeedsRetry: Bool = false
     @Published var statusMessage: String?
     @Published var errorMessage: String?
     @Published var snapshot: DiarySnapshot?
@@ -21,38 +22,68 @@ final class AppViewModel: ObservableObject {
     @Published var hasTOTPConfig: Bool = SilentAutoLoginCoordinator.hasStoredCredentials
 
     private var didBootstrap = false
+    private var isAuthenticatingBiometrics = false
+
+    init() {
+        let cached = DiaryCacheStore.shared.loadSnapshot()
+        let authed = KeychainManager.shared.hasActiveSessionCookie() || cached != nil
+        let faceID = BiometricAuthManager.shared.isEnabled
+        let hasPin = LocalUserStore.shared.isPasscodeEnabled
+
+        self.snapshot = cached
+        self.isAuthenticated = authed
+        self.isLocked = authed && (faceID || hasPin)
+    }
 
     func bootstrap() async {
         guard !didBootstrap else { return }
         didBootstrap = true
 
-        snapshot = DiaryCacheStore.shared.loadSnapshot()
-        isAuthenticated = KeychainManager.shared.hasActiveSessionCookie() || snapshot != nil
         hasTOTPConfig = SilentAutoLoginCoordinator.hasStoredCredentials
 
-        if isAuthenticated && (faceIDEnabled || LocalUserStore.shared.isPasscodeEnabled) {
+        // Сеть грузим фоном, чтобы не тормозить приветствие и интерфейс
+        if KeychainManager.shared.hasActiveSessionCookie() {
+            Task { [weak self] in
+                await self?.refreshData()
+            }
+        }
+
+        if isLocked && faceIDEnabled {
+            await unlockWithBiometrics()
+        }
+    }
+
+    func handleReturnFromBackground() async {
+        guard isAuthenticated else { return }
+        let shouldLock = faceIDEnabled || LocalUserStore.shared.isPasscodeEnabled
+        if shouldLock {
             isLocked = true
+            faceIDNeedsRetry = false
             if faceIDEnabled {
                 await unlockWithBiometrics()
             }
         }
-
-        if KeychainManager.shared.hasActiveSessionCookie() {
-            await refreshData()
-        }
     }
 
     func unlockWithBiometrics() async {
-        guard isLocked else { return }
+        guard isLocked, !isAuthenticatingBiometrics else { return }
+        isAuthenticatingBiometrics = true
+        faceIDNeedsRetry = false
+
+        defer { isAuthenticatingBiometrics = false }
+
         let result = await BiometricAuthManager.shared.authenticate()
         switch result {
         case .success, .unavailable:
-            isLocked = false
+            withAnimation(.easeOut(duration: 0.2)) {
+                isLocked = false
+            }
             triggerHaptic(.success)
         case .cancelled:
-            break
+            faceIDNeedsRetry = true
         case .failed(let message):
             errorMessage = message
+            faceIDNeedsRetry = true
             triggerHaptic(.error)
         }
     }
@@ -140,7 +171,6 @@ final class AppViewModel: ObservableObject {
         let cleanLogin = login.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanSecret = TOTPGenerator.normalizeSecret(totpSecret)
 
-        // Проверяем, что TOTP-ключ валидный до сохранения
         _ = try TOTPGenerator.generateCode(secret: cleanSecret)
 
         try KeychainManager.shared.saveString(cleanLogin, for: .gosuslugiLogin)

@@ -20,6 +20,17 @@ struct DiaryTabView: View {
         return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: monday) }
     }
 
+    private var lessonDayKeys: Set<String> {
+        guard let lessons = viewModel.snapshot?.lessons else { return [] }
+        var keys = Set<String>()
+        for lesson in lessons {
+            if let raw = lesson.startDatetime, raw.count >= 10 {
+                keys.insert(String(raw.prefix(10)))
+            }
+        }
+        return keys
+    }
+
     private var dayLessons: [ScheduleLessonItem] {
         DiaryAnalyticsEngine.lessons(for: selectedDate, in: viewModel.snapshot, store: store)
     }
@@ -36,13 +47,12 @@ struct DiaryTabView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
+                let items = dayLessons
                 VStack(spacing: 16) {
                     WeekStripCard(
                         selectedDate: $selectedDate,
                         weekDates: weekDates,
-                        lessonCountForDate: { date in
-                            DiaryAnalyticsEngine.lessons(for: date, in: viewModel.snapshot, store: store).count
-                        },
+                        lessonDayKeys: lessonDayKeys,
                         onShiftWeek: shiftWeek
                     )
 
@@ -51,18 +61,19 @@ struct DiaryTabView: View {
                     }
 
                     if isTodaySelected {
-                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                            lessonsList(now: context.date)
+                        // Редкий тик раз в 30 сек только для смены активного/прошедшего урока (не грузит 120 Гц скролл)
+                        TimelineView(.periodic(from: .now, by: 30.0)) { context in
+                            lessonsList(items: items, now: context.date)
                         }
                     } else {
-                        lessonsList(now: Date())
+                        lessonsList(items: items, now: Date())
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Color.clear)
             .navigationTitle(dayTitle(selectedDate))
             .navigationBarTitleDisplayMode(.large)
             .refreshable {
@@ -76,7 +87,7 @@ struct DiaryTabView: View {
                                 Image(uiImage: img)
                                     .resizable()
                                     .scaledToFill()
-                                    .frame(width: 32, height: 32)
+                                    .frame(width: 40, height: 40)
                                     .clipShape(Circle())
                                     .overlay(
                                         Circle()
@@ -86,9 +97,9 @@ struct DiaryTabView: View {
                                 ZStack {
                                     Circle()
                                         .fill(Color.accentColor.opacity(0.16))
-                                        .frame(width: 32, height: 32)
+                                        .frame(width: 40, height: 40))
                                     Text(userInitial)
-                                        .font(.system(.subheadline, design: .rounded, weight: .bold))
+                                        .font(.system(.headline, design: .rounded, weight: .bold))
                                         .foregroundStyle(Color.accentColor)
                                 }
                             }
@@ -130,27 +141,26 @@ struct DiaryTabView: View {
     }
 
     @ViewBuilder
-    private func lessonsList(now: Date) -> some View {
-        let items = dayLessons
+    private func lessonsList(items: [ScheduleLessonItem], now: Date) -> some View {
         if items.isEmpty {
             EmptyDayCard()
         } else {
             let timerState = isTodaySelected ? DiaryAnalyticsEngine.timerState(for: items, now: now) : .noLessonsToday
 
             LazyVStack(spacing: 10) {
-                ForEach(items) { item in
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                     if isTodaySelected {
-                        if case .inBreak(let next, _, _) = timerState, next.id == item.id {
-                            InlineBreakPill(
+                        if case .inBreak(let next, let startsAt, _) = timerState, next.id == item.id {
+                            LiveBreakPill(
                                 title: "Перемена",
-                                remaining: timerState.remainingFormatted,
+                                targetDate: startsAt,
                                 tint: .green,
                                 icon: "cup.and.saucer.fill"
                             )
-                        } else if case .beforeSchool(let first, _, _) = timerState, first.id == item.id {
-                            InlineBreakPill(
+                        } else if case .beforeSchool(let first, let startsAt, _) = timerState, first.id == item.id {
+                            LiveBreakPill(
                                 title: "До 1-го урока",
-                                remaining: timerState.remainingFormatted,
+                                targetDate: startsAt,
                                 tint: .orange,
                                 icon: "sunrise.fill"
                             )
@@ -164,7 +174,9 @@ struct DiaryTabView: View {
                             item: item,
                             thresholds: store.gradeThresholds,
                             now: now,
-                            isToday: isTodaySelected
+                            isToday: isTodaySelected,
+                            isNewYearMode: store.newYearModeEnabled,
+                            snowSeed: idx + 1
                         )
                     }
                     .buttonStyle(.plain)
@@ -210,7 +222,7 @@ struct DiaryTabView: View {
 private struct WeekStripCard: View {
     @Binding var selectedDate: Date
     let weekDates: [Date]
-    let lessonCountForDate: (Date) -> Int
+    let lessonDayKeys: Set<String>
     let onShiftWeek: (Int) -> Void
 
     private var calendar: Calendar { MySchoolDateHelper.calendar }
@@ -231,7 +243,7 @@ private struct WeekStripCard: View {
                 ForEach(Array(weekDates.enumerated()), id: \.offset) { idx, date in
                     let isSelected = calendar.isDate(date, inSameDayAs: selectedDate)
                     let isToday = calendar.isDateInToday(date)
-                    let hasLessons = lessonCountForDate(date) > 0
+                    let hasLessons = lessonDayKeys.contains(MySchoolDateHelper.dayKey(for: date))
 
                     Button {
                         withAnimation(.snappy) {
@@ -287,36 +299,43 @@ private struct WeekStripCard: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.03), radius: 8, y: 3)
     }
 }
 
-// MARK: - Inline Break Pill
+// MARK: - Live Break Pill (self-updating every 1s)
 
-private struct InlineBreakPill: View {
+private struct LiveBreakPill: View {
     let title: String
-    let remaining: String
+    let targetDate: Date
     let tint: Color
     let icon: String
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(tint)
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(tint)
-            Spacer()
-            Text("через \(remaining)")
-                .font(.caption.monospacedDigit().weight(.bold))
-                .foregroundStyle(tint)
+        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            let rem = max(0, Int(targetDate.timeIntervalSince(context.date)))
+            let text = rem >= 3600
+                ? String(format: "%dч %02dм", rem / 3600, (rem % 3600) / 60)
+                : String(format: "%02d:%02d", rem / 60, rem % 60)
+
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tint)
+                Spacer()
+                Text("через \(text)")
+                    .font(.caption.monospacedDigit().weight(.bold))
+                    .foregroundStyle(tint)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(Color(.secondarySystemGroupedBackground)))
+            .overlay(Capsule().fill(tint.opacity(0.12)))
+            .overlay(Capsule().strokeBorder(tint.opacity(0.25), lineWidth: 1))
+            .padding(.vertical, 2)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Capsule().fill(tint.opacity(0.12)))
-        .overlay(Capsule().strokeBorder(tint.opacity(0.25), lineWidth: 1))
-        .padding(.vertical, 2)
     }
 }
 
@@ -340,6 +359,10 @@ private struct CompactErrorBanner: View {
         .padding(.vertical, 9)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.orange.opacity(0.1))
         )
     }
@@ -352,6 +375,8 @@ private struct LessonRowCard: View {
     let thresholds: GradeThresholds
     let now: Date
     let isToday: Bool
+    let isNewYearMode: Bool
+    let snowSeed: Int
 
     private var isActiveNow: Bool {
         guard isToday, !item.lesson.isCancelled,
@@ -364,23 +389,6 @@ private struct LessonRowCard: View {
     private var isFinished: Bool {
         guard isToday, let end = item.endDate else { return false }
         return now >= end
-    }
-
-    private var activeProgress: Double {
-        guard isActiveNow, let start = item.startDate, let end = item.endDate else { return 0 }
-        let total = max(1, end.timeIntervalSince(start))
-        return min(1.0, max(0.0, now.timeIntervalSince(start) / total))
-    }
-
-    private var elapsedMinutes: Int {
-        guard isActiveNow, let start = item.startDate else { return 0 }
-        return max(0, Int(now.timeIntervalSince(start)) / 60)
-    }
-
-    private var remainingFormatted: String {
-        guard isActiveNow, let end = item.endDate else { return "" }
-        let rem = max(0, Int(end.timeIntervalSince(now)))
-        return String(format: "%02d:%02d", rem / 60, rem % 60)
     }
 
     var body: some View {
@@ -499,41 +507,8 @@ private struct LessonRowCard: View {
                 }
             }
 
-            if isActiveNow {
-                VStack(spacing: 6) {
-                    HStack {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(Color.accentColor)
-                                .frame(width: 6, height: 6)
-                            Text("Идёт · прошло \(elapsedMinutes) мин")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                        Spacer()
-                        Text("осталось \(remainingFormatted)")
-                            .font(.caption2.monospacedDigit().weight(.bold))
-                            .foregroundStyle(Color.accentColor)
-                    }
-
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color.accentColor.opacity(0.16))
-                            Capsule()
-                                .fill(Color.accentColor)
-                                .frame(width: max(8, geo.size.width * activeProgress))
-                                .animation(.linear(duration: 1.0), value: activeProgress)
-                        }
-                    }
-                    .frame(height: 6)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.08))
-                )
+            if isActiveNow, let start = item.startDate, let end = item.endDate {
+                LiveActiveLessonProgressBar(start: start, end: end)
             }
         }
         .padding(14)
@@ -548,12 +523,14 @@ private struct LessonRowCard: View {
                     lineWidth: isActiveNow ? 1.5 : 1
                 )
         )
-        .shadow(
-            color: isActiveNow ? Color.accentColor.opacity(0.16) : Color.black.opacity(0.03),
-            radius: isActiveNow ? 12 : 6,
-            y: isActiveNow ? 4 : 2
-        )
-        .opacity(item.lesson.isCancelled ? 0.55 : (isFinished ? 0.46 : 1.0))
+        .opacity(item.lesson.isCancelled ? 0.55 : (isFinished ? 0.48 : 1.0))
+        // Снежинки перекрывают именно прошедшие уроки
+        .overlay {
+            if isFinished && isNewYearMode {
+                SnowfallOverlayView(density: 12, seedOffset: snowSeed)
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+        }
     }
 
     private var badgeBackground: Color {
@@ -567,6 +544,56 @@ private struct LessonRowCard: View {
         if item.lesson.isCancelled { return .red }
         if isActiveNow { return .white }
         return Color.accentColor
+    }
+}
+
+private struct LiveActiveLessonProgressBar: View {
+    let start: Date
+    let end: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            let now = context.date
+            let total = max(1, end.timeIntervalSince(start))
+            let progress = min(1.0, max(0.0, now.timeIntervalSince(start) / total))
+            let elapsedMin = max(0, Int(now.timeIntervalSince(start)) / 60)
+            let rem = max(0, Int(end.timeIntervalSince(now)))
+            let remText = String(format: "%02d:%02d", rem / 60, rem % 60)
+
+            VStack(spacing: 6) {
+                HStack {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                        Text("Идёт · прошло \(elapsedMin) мин")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    Spacer()
+                    Text("осталось \(remText)")
+                        .font(.caption2.monospacedDigit().weight(.bold))
+                        .foregroundStyle(Color.accentColor)
+                }
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.accentColor.opacity(0.16))
+                        Capsule()
+                            .fill(Color.accentColor)
+                            .frame(width: max(8, geo.size.width * progress))
+                    }
+                }
+                .frame(height: 6)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.08))
+            )
+        }
     }
 }
 

@@ -7,6 +7,7 @@ struct MoreTabView: View {
     @Binding var showTOTPSetup: Bool
 
     @State private var avatarPickerItem: PhotosPickerItem?
+    @State private var cropAvatarItem: AvatarCropItem?
     @State private var showLogoutConfirm = false
     @State private var showPasscodeSetup = false
     @State private var showPasscodeOptions = false
@@ -96,8 +97,9 @@ struct MoreTabView: View {
                 .onChange(of: avatarPickerItem) { _, newItem in
                     guard let newItem else { return }
                     Task {
-                        if let data = try? await newItem.loadTransferable(type: Data.self) {
-                            store.saveAvatar(data)
+                        if let data = try? await newItem.loadTransferable(type: Data.self),
+                           let uiImage = UIImage(data: data) {
+                            cropAvatarItem = AvatarCropItem(image: uiImage)
                         }
                         avatarPickerItem = nil
                     }
@@ -232,9 +234,14 @@ struct MoreTabView: View {
                     }
                 }
             }
-            .navigationTitle("Ещё")
+            
+            .scrollContentBackground(.hidden).navigationTitle("Ещё")
             .sheet(isPresented: $showPasscodeSetup) {
-                PasscodeSetupSheet(store: store)
+                PasscodeSetupSheet(store: store).fullScreenCover(item: $cropAvatarItem) { item in
+                AvatarCropperView(image: item.image) { croppedData in
+                    store.saveAvatar(croppedData)
+                }
+            }
             }
             .confirmationDialog("Код-пароль", isPresented: $showPasscodeOptions, titleVisibility: .visible) {
                 Button("Сменить код-пароль") {

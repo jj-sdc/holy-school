@@ -3,11 +3,14 @@ import SwiftUI
 struct RootView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var store: LocalUserStore
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: Int = 0
     @State private var showTOTPSetup = false
     @State private var showWelcomeSplash = false
-    @State private var didShowWelcome = false
+    @State private var welcomePending = true
+    @State private var wasInBackground = false
+    @State private var welcomeDismissTask: Task<Void, Never>?
 
     init(viewModel: AppViewModel, store: LocalUserStore = .shared) {
         self.viewModel = viewModel
@@ -22,6 +25,15 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
+            // Фон + снежинки строго на заднем плане
+            Color(.systemGroupedBackground)
+                .ignoresSafeArea()
+
+            if store.newYearModeEnabled {
+                SnowfallOverlayView(density: 34)
+                    .ignoresSafeArea()
+            }
+
             if viewModel.isAuthenticated {
                 TabView(selection: $selectedTab) {
                     DiaryTabView(
@@ -34,22 +46,12 @@ struct RootView: View {
                         }
                     )
                     .tag(0)
-                    .tabItem {
-                        Label("Дневник", systemImage: "calendar")
-                    }
 
                     HomeworkTabView(viewModel: viewModel, store: store)
                         .tag(1)
-                        .tabItem {
-                            Label("Домашка", systemImage: "checklist")
-                        }
-                        .badge(activeHomeworkBadge > 0 ? activeHomeworkBadge : 0)
 
                     GradesTabView(viewModel: viewModel, store: store)
                         .tag(2)
-                        .tabItem {
-                            Label("Оценки", systemImage: "chart.bar.fill")
-                        }
 
                     MoreTabView(
                         viewModel: viewModel,
@@ -57,31 +59,17 @@ struct RootView: View {
                         showTOTPSetup: $showTOTPSetup
                     )
                     .tag(3)
-                    .tabItem {
-                        Label("Ещё", systemImage: "ellipsis.circle.fill")
-                    }
                 }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 35, coordinateSpace: .local)
-                        .onEnded { value in
-                            let dx = value.translation.width
-                            let dy = value.translation.height
-                            guard abs(dx) > 70, abs(dx) > abs(dy) * 1.8 else { return }
-                            if dx < 0 && selectedTab < 3 {
-                                withAnimation(.snappy) { selectedTab += 1 }
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            } else if dx > 0 && selectedTab > 0 {
-                                withAnimation(.snappy) { selectedTab -= 1 }
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            }
-                        }
-                )
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .ignoresSafeArea(.container, edges: .bottom)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    FloatingTabBar(
+                        selectedTab: $selectedTab,
+                        homeworkBadge: activeHomeworkBadge
+                    )
+                }
             } else {
                 LoginLandingView(viewModel: viewModel)
-            }
-
-            if store.newYearModeEnabled {
-                SnowfallOverlayView()
             }
 
             if showWelcomeSplash {
@@ -90,9 +78,7 @@ struct RootView: View {
                     hasRecentTwo: DiaryAnalyticsEngine.hasRecentTwo(in: viewModel.snapshot),
                     isNewYearMode: store.newYearModeEnabled
                 ) {
-                    withAnimation(.easeOut(duration: 0.25)) {
-                        showWelcomeSplash = false
-                    }
+                    dismissWelcome()
                 }
                 .transition(.opacity)
                 .zIndex(10)
@@ -110,6 +96,9 @@ struct RootView: View {
         .sheet(isPresented: $showTOTPSetup) {
             TOTPSetupSheetView(viewModel: viewModel)
         }
+        .onAppear {
+            triggerWelcomeIfReady()
+        }
         .task {
             await viewModel.bootstrap()
             triggerWelcomeIfReady()
@@ -119,17 +108,114 @@ struct RootView: View {
                 triggerWelcomeIfReady()
             }
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background {
+                wasInBackground = true
+                welcomePending = true
+            } else if newPhase == .active && wasInBackground {
+                wasInBackground = false
+                Task {
+                    await viewModel.handleReturnFromBackground()
+                    triggerWelcomeIfReady()
+                }
+            }
+        }
     }
 
     private func triggerWelcomeIfReady() {
-        guard viewModel.isAuthenticated, !viewModel.isLocked, !didShowWelcome else { return }
-        didShowWelcome = true
+        guard viewModel.isAuthenticated, !viewModel.isLocked, welcomePending else { return }
+        welcomePending = false
         showWelcomeSplash = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
-            withAnimation(.easeOut(duration: 0.35)) {
-                showWelcomeSplash = false
+
+        welcomeDismissTask?.cancel()
+        welcomeDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 2_100_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                dismissWelcome()
             }
         }
+    }
+
+    private func dismissWelcome() {
+        welcomeDismissTask?.cancel()
+        withAnimation(.easeOut(duration: 0.28)) {
+            showWelcomeSplash = false
+        }
+    }
+}
+
+// MARK: - Floating Glass Tab Bar
+
+private struct FloatingTabBar: View {
+    @Binding var selectedTab: Int
+    let homeworkBadge: Int
+    @Namespace private var tabHighlight
+
+    private let items: [(tag: Int, title: String, icon: String)] = [
+        (0, "Дневник", "calendar"),
+        (1, "Домашка", "checklist"),
+        (2, "Оценки", "chart.bar.fill"),
+        (3, "Ещё", "ellipsis.circle.fill")
+    ]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(items, id: \.tag) { item in
+                let isSelected = selectedTab == item.tag
+
+                Button {
+                    guard selectedTab != item.tag else { return }
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
+                        selectedTab = item.tag
+                    }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    VStack(spacing: 3) {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 18, weight: .semibold))
+                                .frame(height: 20)
+
+                            if item.tag == 1 && homeworkBadge > 0 {
+                                Text(homeworkBadge > 99 ? "99" : "\(homeworkBadge)")
+                                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.red, in: Capsule())
+                                    .offset(x: 11, y: -5)
+                            }
+                        }
+
+                        Text(item.title)
+                            .font(.system(size: 10, weight: isSelected ? .bold : .medium, design: .rounded))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background {
+                        if isSelected {
+                            Capsule()
+                                .fill(Color.accentColor.opacity(0.13))
+                                .matchedGeometryEffect(id: "ACTIVE_TAB_PILL", in: tabHighlight)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.09), radius: 14, y: 5)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 6)
     }
 }
 

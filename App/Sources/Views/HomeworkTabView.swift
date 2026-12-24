@@ -198,7 +198,7 @@ struct HomeworkTabView: View {
                 }
                 .padding(.bottom, 24)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Color(.systemGroupedBackground.background(Color.clear)
             .navigationTitle("Домашка")
             .searchable(text: $searchText, prompt: "Поиск по предмету или тексту")
             .refreshable {

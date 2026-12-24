@@ -72,7 +72,7 @@ struct GradesTabView: View {
                 }
                 .padding(.bottom, 24)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Color.clear)
             .navigationTitle(mode == .grades ? "Оценки" : "Радар")
             .refreshable {
                 await viewModel.refreshData()
