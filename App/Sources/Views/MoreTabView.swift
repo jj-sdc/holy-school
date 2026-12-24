@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 struct MoreTabView: View {
@@ -5,8 +6,19 @@ struct MoreTabView: View {
     @ObservedObject var store: LocalUserStore
     @Binding var showTOTPSetup: Bool
 
+    @State private var avatarPickerItem: PhotosPickerItem?
     @State private var showLogoutConfirm = false
-    @State private var showBellEditor = false
+    @State private var showPasscodeSetup = false
+    @State private var showPasscodeOptions = false
+
+    private var formattedName: String {
+        LocalUserStore.formattedFullName(viewModel.snapshot?.student.fullName)
+    }
+
+    private var initialLetter: String {
+        let first = LocalUserStore.firstName(from: viewModel.snapshot?.student.fullName)
+        return String(first.prefix(1)).uppercased()
+    }
 
     private var vacationDaysLeft: Int? {
         guard let target = store.vacationDate else { return nil }
@@ -19,17 +31,75 @@ struct MoreTabView: View {
     var body: some View {
         NavigationStack {
             List {
-                // Профиль
-                if let snap = viewModel.snapshot {
-                    Section("Профиль") {
-                        LabeledContent("Ученик", value: snap.student.fullName.isEmpty ? "—" : snap.student.fullName)
-                        if let cls = snap.classes.first {
-                            LabeledContent("Класс", value: cls.displayClassName)
-                            if let school = cls.shortName, !school.isEmpty {
-                                LabeledContent("Школа", value: school)
+                // Карточка профиля
+                Section {
+                    HStack(spacing: 14) {
+                        PhotosPicker(selection: $avatarPickerItem, matching: .images) {
+                            ZStack(alignment: .bottomTrailing) {
+                                if let img = store.avatarImage {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 64, height: 64)
+                                        .clipShape(Circle())
+                                } else {
+                                    ZStack {
+                                        Circle()
+                                            .fill(Color.accentColor.opacity(0.16))
+                                            .frame(width: 64, height: 64)
+                                        Text(initialLetter)
+                                            .font(.system(size: 26, weight: .bold, design: .rounded))
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+
+                                Image(systemName: "camera.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(5)
+                                    .background(Color.accentColor, in: Circle())
+                                    .overlay(Circle().strokeBorder(Color(.secondarySystemGroupedBackground), lineWidth: 2))
                             }
                         }
-                        LabeledContent("Обновлено", value: snap.fetchedAt.formatted(date: .abbreviated, time: .shortened))
+                        .buttonStyle(.plain)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(formattedName)
+                                .font(.system(.headline, design: .rounded, weight: .bold))
+
+                            if let cls = viewModel.snapshot?.classes.first {
+                                let school = cls.shortName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                                Text(school.isEmpty ? "Класс \(cls.displayClassName)" : "\(cls.displayClassName) · \(school)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+
+                            if let snap = viewModel.snapshot {
+                                Text("Обновлено: \(snap.fetchedAt.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 6)
+                    .contextMenu {
+                        if store.avatarImage != nil {
+                            Button("Удалить аватарку", role: .destructive) {
+                                store.removeAvatar()
+                            }
+                        }
+                    }
+                }
+                .onChange(of: avatarPickerItem) { _, newItem in
+                    guard let newItem else { return }
+                    Task {
+                        if let data = try? await newItem.loadTransferable(type: Data.self) {
+                            store.saveAvatar(data)
+                        }
+                        avatarPickerItem = nil
                     }
                 }
 
@@ -44,7 +114,7 @@ struct MoreTabView: View {
                                     .font(.headline)
                                 Text(days > 0 ? "Осталось \(days) дн." : (days == 0 ? "Уже сегодня!" : "Уже начались"))
                                     .font(.subheadline)
-                                    .foregroundStyle(days <= 0 ? .green : .secondary)
+                                    .foregroundStyle(days <= 0 ? Color.green : Color.secondary)
                             }
                             Spacer()
                             Button("Сброс") {
@@ -70,89 +140,55 @@ struct MoreTabView: View {
                     )
                 }
 
-                // Расписание звонков
-                Section("Звонки и таймер") {
-                    Picker("Режим звонков", selection: Binding(
-                        get: { store.activeBellPresetId },
-                        set: { store.activeBellPresetId = $0 }
-                    )) {
-                        ForEach(store.bellPresets) { preset in
-                            Text(preset.name).tag(preset.id)
-                        }
-                    }
-
-                    Toggle("Таймер по пресету звонков", isOn: Binding(
-                        get: { store.useBellPresetForTimer },
-                        set: { store.useBellPresetForTimer = $0 }
-                    ))
-
-                    Button {
-                        showBellEditor = true
+                // Отдельные окна настроек
+                Section("Настройки") {
+                    NavigationLink {
+                        BellsSettingsView(store: store)
                     } label: {
-                        HStack {
-                            Text("Редактировать время уроков")
-                            Spacer()
-                            Text("\(store.activeBellPreset.slots.count) ур.")
-                                .foregroundStyle(.secondary)
-                        }
+                        SettingsRowLabel(
+                            icon: "bell.fill",
+                            color: .orange,
+                            title: "Звонки и таймер",
+                            subtitle: store.activeBellPreset.name
+                        )
+                    }
+
+                    NavigationLink {
+                        ThresholdsSettingsView(store: store)
+                    } label: {
+                        SettingsRowLabel(
+                            icon: "chart.line.uptrend.xyaxis",
+                            color: .blue,
+                            title: "Пороги оценок",
+                            subtitle: String(format: "5: %.2f · 4: %.2f", store.gradeThresholds.five, store.gradeThresholds.four)
+                        )
+                    }
+
+                    NavigationLink {
+                        AIPromptSettingsView(store: store)
+                    } label: {
+                        SettingsRowLabel(
+                            icon: "sparkles",
+                            color: .purple,
+                            title: "Кнопка «Для ИИ»",
+                            subtitle: "Текст промпта для ДЗ"
+                        )
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { store.newYearModeEnabled },
+                        set: { store.newYearModeEnabled = $0 }
+                    )) {
+                        SettingsRowLabel(
+                            icon: "snowflake",
+                            color: .cyan,
+                            title: "Новогодний режим",
+                            subtitle: "Снежинки и зимний вайб"
+                        )
                     }
                 }
 
-                // Пороги оценок
-                Section("Пороги округления") {
-                    ThresholdStepperRow(
-                        title: "На «5» от",
-                        color: .green,
-                        value: Binding(
-                            get: { store.gradeThresholds.five },
-                            set: {
-                                var t = store.gradeThresholds
-                                t.five = $0
-                                store.gradeThresholds = t
-                            }
-                        ),
-                        range: 4.1...4.95
-                    )
-
-                    ThresholdStepperRow(
-                        title: "На «4» от",
-                        color: .blue,
-                        value: Binding(
-                            get: { store.gradeThresholds.four },
-                            set: {
-                                var t = store.gradeThresholds
-                                t.four = $0
-                                store.gradeThresholds = t
-                            }
-                        ),
-                        range: 3.1...4.0
-                    )
-
-                    ThresholdStepperRow(
-                        title: "На «3» от",
-                        color: .orange,
-                        value: Binding(
-                            get: { store.gradeThresholds.three },
-                            set: {
-                                var t = store.gradeThresholds
-                                t.three = $0
-                                store.gradeThresholds = t
-                            }
-                        ),
-                        range: 2.1...3.0
-                    )
-                }
-
-                // Промпт для ИИ
-                Section("Кнопка «Для ИИ» в ДЗ") {
-                    TextField("Префикс промпта", text: Binding(
-                        get: { store.aiPromptPrefix },
-                        set: { store.aiPromptPrefix = $0 }
-                    ), axis: .vertical)
-                    .lineLimit(2...4)
-                }
-
-                // Безопасность и аккаунт
+                // Безопасность и сессия
                 Section("Безопасность и сессия") {
                     Toggle(
                         BiometricAuthManager.shared.biometryDisplayName + " на вход",
@@ -160,13 +196,30 @@ struct MoreTabView: View {
                     )
 
                     Button {
+                        if store.isPasscodeEnabled {
+                            showPasscodeOptions = true
+                        } else {
+                            showPasscodeSetup = true
+                        }
+                    } label: {
+                        HStack {
+                            Text("Код-пароль")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(store.isPasscodeEnabled ? "Включён" : "Выкл.")
+                                .foregroundStyle(store.isPasscodeEnabled ? Color.green : Color.secondary)
+                        }
+                    }
+
+                    Button {
                         showTOTPSetup = true
                     } label: {
                         HStack {
                             Text("Тихий авто-вход (TOTP)")
+                                .foregroundStyle(.primary)
                             Spacer()
                             Text(viewModel.hasTOTPConfig ? "Включён" : "Настроить")
-                                .foregroundStyle(viewModel.hasTOTPConfig ? .green : .secondary)
+                                .foregroundStyle(viewModel.hasTOTPConfig ? Color.green : Color.secondary)
                         }
                     }
 
@@ -180,8 +233,17 @@ struct MoreTabView: View {
                 }
             }
             .navigationTitle("Ещё")
-            .sheet(isPresented: $showBellEditor) {
-                BellScheduleEditorSheet(store: store)
+            .sheet(isPresented: $showPasscodeSetup) {
+                PasscodeSetupSheet(store: store)
+            }
+            .confirmationDialog("Код-пароль", isPresented: $showPasscodeOptions, titleVisibility: .visible) {
+                Button("Сменить код-пароль") {
+                    showPasscodeSetup = true
+                }
+                Button("Отключить код-пароль", role: .destructive) {
+                    store.clearPasscode()
+                }
+                Button("Отмена", role: .cancel) {}
             }
             .confirmationDialog("Выйти из аккаунта?", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
                 Button("Выйти и очистить кэш", role: .destructive) {
@@ -193,7 +255,155 @@ struct MoreTabView: View {
     }
 }
 
-// MARK: - Threshold Stepper
+// MARK: - Settings Row Icon Label
+
+private struct SettingsRowLabel: View {
+    let icon: String
+    let color: Color
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Separate Settings Screens
+
+private struct BellsSettingsView: View {
+    @ObservedObject var store: LocalUserStore
+
+    private var preset: BellPreset { store.activeBellPreset }
+
+    var body: some View {
+        List {
+            Section("Режим") {
+                Picker("Пресет звонков", selection: Binding(
+                    get: { store.activeBellPresetId },
+                    set: { store.activeBellPresetId = $0 }
+                )) {
+                    ForEach(store.bellPresets) { item in
+                        Text(item.name).tag(item.id)
+                    }
+                }
+
+                Toggle("Таймер по пресету звонков", isOn: Binding(
+                    get: { store.useBellPresetForTimer },
+                    set: { store.useBellPresetForTimer = $0 }
+                ))
+            }
+
+            Section("Время уроков · \(preset.name)") {
+                ForEach(preset.slots) { slot in
+                    BellSlotRow(slot: slot) { updated in
+                        store.updateBellSlot(updated, in: preset.id)
+                    }
+                }
+            }
+
+            Section {
+                Button("Сбросить звонки по умолчанию", role: .destructive) {
+                    store.resetBellPresets()
+                }
+            }
+        }
+        .navigationTitle("Звонки и таймер")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ThresholdsSettingsView: View {
+    @ObservedObject var store: LocalUserStore
+
+    var body: some View {
+        List {
+            Section(footer: Text("Эти пороги используются для расцветки среднего балла и расчётов в калькуляторе оценок.")) {
+                ThresholdStepperRow(
+                    title: "На «5» от",
+                    color: .green,
+                    value: Binding(
+                        get: { store.gradeThresholds.five },
+                        set: {
+                            var t = store.gradeThresholds
+                            t.five = $0
+                            store.gradeThresholds = t
+                        }
+                    ),
+                    range: 4.1...4.95
+                )
+
+                ThresholdStepperRow(
+                    title: "На «4» от",
+                    color: .blue,
+                    value: Binding(
+                        get: { store.gradeThresholds.four },
+                        set: {
+                            var t = store.gradeThresholds
+                            t.four = $0
+                            store.gradeThresholds = t
+                        }
+                    ),
+                    range: 3.1...4.0
+                )
+
+                ThresholdStepperRow(
+                    title: "На «3» от",
+                    color: .orange,
+                    value: Binding(
+                        get: { store.gradeThresholds.three },
+                        set: {
+                            var t = store.gradeThresholds
+                            t.three = $0
+                            store.gradeThresholds = t
+                        }
+                    ),
+                    range: 2.1...3.0
+                )
+            }
+        }
+        .navigationTitle("Пороги оценок")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AIPromptSettingsView: View {
+    @ObservedObject var store: LocalUserStore
+
+    var body: some View {
+        List {
+            Section(
+                header: Text("Префикс промпта"),
+                footer: Text("Этот текст автоматически добавляется перед предметом и заданием при нажатии кнопки «Для ИИ».")
+            ) {
+                TextField("Текст промпта...", text: Binding(
+                    get: { store.aiPromptPrefix },
+                    set: { store.aiPromptPrefix = $0 }
+                ), axis: .vertical)
+                .lineLimit(3...6)
+            }
+        }
+        .navigationTitle("Кнопка «Для ИИ»")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Helpers
 
 private struct ThresholdStepperRow: View {
     let title: String
@@ -209,42 +419,6 @@ private struct ThresholdStepperRow: View {
                 Text(String(format: "%.2f", value))
                     .font(.headline.monospacedDigit())
                     .foregroundStyle(color)
-            }
-        }
-    }
-}
-
-// MARK: - Bell Schedule Editor
-
-private struct BellScheduleEditorSheet: View {
-    @ObservedObject var store: LocalUserStore
-    @Environment(\.dismiss) private var dismiss
-
-    private var preset: BellPreset { store.activeBellPreset }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section(preset.name) {
-                    ForEach(preset.slots) { slot in
-                        BellSlotRow(slot: slot) { updated in
-                            store.updateBellSlot(updated, in: preset.id)
-                        }
-                    }
-                }
-
-                Section {
-                    Button("Сбросить звонки по умолчанию", role: .destructive) {
-                        store.resetBellPresets()
-                    }
-                }
-            }
-            .navigationTitle("Звонки")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Готово") { dismiss() }
-                }
             }
         }
     }

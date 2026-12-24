@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -65,8 +66,7 @@ struct BellPreset: Codable, Identifiable, Hashable, Sendable {
             BellSlot(number: 4, startHour: 10, startMinute: 0, endHour: 10, endMinute: 30),
             BellSlot(number: 5, startHour: 10, startMinute: 40, endHour: 11, endMinute: 10),
             BellSlot(number: 6, startHour: 11, startMinute: 20, endHour: 11, endMinute: 50),
-            BellSlot(number: 7, startHour: 12, startMinute: 0, endHour: 12, endMinute: 30),
-            BellSlot(number: 8, startHour: 12, startMinute: 40, endHour: 13, endMinute: 10)
+            BellSlot(number: 7, startHour: 12, startMinute: 0, endHour: 12, endMinute: 30)
         ]
     )
 }
@@ -109,6 +109,9 @@ private struct LocalUserPayload: Codable {
     var vacationTitle: String = "Каникулы"
     var vacationDate: Date? = nil
     var aiPromptPrefix: String = "Помоги подробно и понятно разобрать домашнее задание:"
+    var newYearModeEnabled: Bool = true
+    var avatarFilename: String? = nil
+    var passcodeHash: String? = nil
 }
 
 // MARK: - LocalUserStore
@@ -118,6 +121,7 @@ final class LocalUserStore: ObservableObject {
     static let shared = LocalUserStore()
 
     @Published private var payload: LocalUserPayload
+    @Published var avatarImage: UIImage?
 
     private let fileURL: URL
     private let photosDirectoryURL: URL
@@ -138,6 +142,115 @@ final class LocalUserStore: ObservableObject {
         } else {
             self.payload = LocalUserPayload()
         }
+
+        if let filename = self.payload.avatarFilename {
+            self.avatarImage = UIImage(contentsOfFile: photosDirectoryURL.appendingPathComponent(filename).path)
+        }
+    }
+
+    // MARK: - Name Formatting (no ALL CAPS)
+
+    nonisolated static func formattedFullName(_ raw: String?) -> String {
+        guard let raw else { return "Ученик" }
+        let parts = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+        guard !parts.isEmpty else { return "Ученик" }
+        return parts.map { part in
+            let lower = part.lowercased()
+            return lower.prefix(1).uppercased() + lower.dropFirst()
+        }.joined(separator: " ")
+    }
+
+    nonisolated static func firstName(from raw: String?) -> String {
+        let formatted = formattedFullName(raw)
+        let parts = formatted.split(separator: " ")
+        if parts.count >= 2 {
+            return String(parts[1])
+        }
+        return parts.first.map(String.init) ?? "Ученик"
+    }
+
+    // MARK: - Avatar
+
+    func saveAvatar(_ imageData: Data) {
+        if let old = payload.avatarFilename {
+            try? FileManager.default.removeItem(at: photoURL(for: old))
+        }
+
+        guard let image = UIImage(data: imageData) else { return }
+        let cropped = cropSquare(image, maxDimension: 512)
+        guard let jpeg = cropped.jpegData(compressionQuality: 0.85) else { return }
+
+        let filename = "avatar_\(UUID().uuidString).jpg"
+        do {
+            try jpeg.write(to: photoURL(for: filename), options: .atomic)
+            payload.avatarFilename = filename
+            avatarImage = cropped
+            save()
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        } catch {
+            return
+        }
+    }
+
+    func removeAvatar() {
+        if let old = payload.avatarFilename {
+            try? FileManager.default.removeItem(at: photoURL(for: old))
+        }
+        payload.avatarFilename = nil
+        avatarImage = nil
+        save()
+    }
+
+    private func cropSquare(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let side = min(image.size.width, image.size.height)
+        let targetSide = min(side, maxDimension)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide))
+        return renderer.image { _ in
+            let scale = targetSide / side
+            let drawSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            let origin = CGPoint(x: (targetSide - drawSize.width) / 2, y: (targetSide - drawSize.height) / 2)
+            image.draw(in: CGRect(origin: origin, size: drawSize))
+        }
+    }
+
+    // MARK: - New Year Mode
+
+    var newYearModeEnabled: Bool {
+        get { payload.newYearModeEnabled }
+        set {
+            payload.newYearModeEnabled = newValue
+            save()
+        }
+    }
+
+    // MARK: - Passcode (4-digit PIN)
+
+    var isPasscodeEnabled: Bool {
+        payload.passcodeHash != nil
+    }
+
+    func setPasscode(_ pin: String) {
+        payload.passcodeHash = Self.hashPin(pin)
+        save()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    func clearPasscode() {
+        payload.passcodeHash = nil
+        save()
+    }
+
+    func verifyPasscode(_ pin: String) -> Bool {
+        guard let stored = payload.passcodeHash else { return true }
+        return stored == Self.hashPin(pin)
+    }
+
+    private static func hashPin(_ pin: String) -> String {
+        let salted = "holydiary.pin.v1::" + pin
+        let digest = SHA256.hash(data: Data(salted.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - Room Resolution (9Б defaults + user overrides)
@@ -180,7 +293,6 @@ final class LocalUserStore: ObservableObject {
     }
 
     private static func defaultRoom9B(normalizedSubject name: String, weekday: Int) -> String? {
-        // weekday: 2=Пн, 3=Вт, 4=Ср, 5=Чт, 6=Пт
         if name.contains("физкульт") || name.contains("физическ") {
             return nil
         }

@@ -3,7 +3,11 @@ import SwiftUI
 struct RootView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var store: LocalUserStore
+
+    @State private var selectedTab: Int = 0
     @State private var showTOTPSetup = false
+    @State private var showWelcomeSplash = false
+    @State private var didShowWelcome = false
 
     init(viewModel: AppViewModel, store: LocalUserStore = .shared) {
         self.viewModel = viewModel
@@ -19,19 +23,30 @@ struct RootView: View {
     var body: some View {
         ZStack {
             if viewModel.isAuthenticated {
-                TabView {
-                    DiaryTabView(viewModel: viewModel, store: store)
-                        .tabItem {
-                            Label("Дневник", systemImage: "calendar")
+                TabView(selection: $selectedTab) {
+                    DiaryTabView(
+                        viewModel: viewModel,
+                        store: store,
+                        onAvatarTap: {
+                            withAnimation(.snappy) {
+                                selectedTab = 3
+                            }
                         }
+                    )
+                    .tag(0)
+                    .tabItem {
+                        Label("Дневник", systemImage: "calendar")
+                    }
 
                     HomeworkTabView(viewModel: viewModel, store: store)
+                        .tag(1)
                         .tabItem {
                             Label("Домашка", systemImage: "checklist")
                         }
                         .badge(activeHomeworkBadge > 0 ? activeHomeworkBadge : 0)
 
                     GradesTabView(viewModel: viewModel, store: store)
+                        .tag(2)
                         .tabItem {
                             Label("Оценки", systemImage: "chart.bar.fill")
                         }
@@ -41,17 +56,52 @@ struct RootView: View {
                         store: store,
                         showTOTPSetup: $showTOTPSetup
                     )
+                    .tag(3)
                     .tabItem {
                         Label("Ещё", systemImage: "ellipsis.circle.fill")
                     }
                 }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 35, coordinateSpace: .local)
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            guard abs(dx) > 70, abs(dx) > abs(dy) * 1.8 else { return }
+                            if dx < 0 && selectedTab < 3 {
+                                withAnimation(.snappy) { selectedTab += 1 }
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            } else if dx > 0 && selectedTab > 0 {
+                                withAnimation(.snappy) { selectedTab -= 1 }
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                        }
+                )
             } else {
                 LoginLandingView(viewModel: viewModel)
             }
 
+            if store.newYearModeEnabled {
+                SnowfallOverlayView()
+            }
+
+            if showWelcomeSplash {
+                WelcomeGreetingOverlay(
+                    firstName: LocalUserStore.firstName(from: viewModel.snapshot?.student.fullName),
+                    hasRecentTwo: DiaryAnalyticsEngine.hasRecentTwo(in: viewModel.snapshot),
+                    isNewYearMode: store.newYearModeEnabled
+                ) {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        showWelcomeSplash = false
+                    }
+                }
+                .transition(.opacity)
+                .zIndex(10)
+            }
+
             if viewModel.isLocked {
-                BiometricLockOverlay(viewModel: viewModel)
+                AppLockOverlayView(viewModel: viewModel, store: store)
                     .transition(.opacity)
+                    .zIndex(20)
             }
         }
         .sheet(isPresented: $viewModel.needsManualLogin) {
@@ -62,6 +112,23 @@ struct RootView: View {
         }
         .task {
             await viewModel.bootstrap()
+            triggerWelcomeIfReady()
+        }
+        .onChange(of: viewModel.isLocked) { _, locked in
+            if !locked {
+                triggerWelcomeIfReady()
+            }
+        }
+    }
+
+    private func triggerWelcomeIfReady() {
+        guard viewModel.isAuthenticated, !viewModel.isLocked, !didShowWelcome else { return }
+        didShowWelcome = true
+        showWelcomeSplash = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+            withAnimation(.easeOut(duration: 0.35)) {
+                showWelcomeSplash = false
+            }
         }
     }
 }
@@ -152,34 +219,6 @@ private struct WebLoginSheetView: View {
                     }
                 }
             }
-        }
-    }
-}
-
-// MARK: - Face ID Lock Overlay
-
-private struct BiometricLockOverlay: View {
-    @ObservedObject var viewModel: AppViewModel
-
-    var body: some View {
-        ZStack {
-            Color(.systemBackground)
-                .ignoresSafeArea()
-
-            VStack(spacing: 20) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 56))
-                    .foregroundStyle(.tint)
-
-                Text("holy diary заблокирован")
-                    .font(.title2.bold())
-
-                Button("Разблокировать") {
-                    Task { await viewModel.unlockWithBiometrics() }
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            .padding()
         }
     }
 }

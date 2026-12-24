@@ -3,6 +3,7 @@ import SwiftUI
 struct DiaryTabView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var store: LocalUserStore
+    var onAvatarTap: () -> Void = {}
 
     @State private var selectedDate: Date = MySchoolDateHelper.startOfDay(Date())
     @State private var selectedLesson: ScheduleLessonItem?
@@ -25,6 +26,11 @@ struct DiaryTabView: View {
 
     private var isTodaySelected: Bool {
         calendar.isDateInToday(selectedDate)
+    }
+
+    private var userInitial: String {
+        let name = LocalUserStore.firstName(from: viewModel.snapshot?.student.fullName)
+        return String(name.prefix(1)).uppercased()
     }
 
     var body: some View {
@@ -64,13 +70,39 @@ struct DiaryTabView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if !isTodaySelected {
-                        Button("Сегодня") {
-                            withAnimation(.snappy) {
-                                selectedDate = MySchoolDateHelper.startOfDay(Date())
+                    HStack(spacing: 10) {
+                        Button(action: onAvatarTap) {
+                            if let img = store.avatarImage {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 32, height: 32)
+                                    .clipShape(Circle())
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                                    )
+                            } else {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.accentColor.opacity(0.16))
+                                        .frame(width: 32, height: 32)
+                                    Text(userInitial)
+                                        .font(.system(.subheadline, design: .rounded, weight: .bold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
                             }
                         }
-                        .font(.subheadline.weight(.semibold))
+                        .buttonStyle(.plain)
+
+                        if !isTodaySelected {
+                            Button("Сегодня") {
+                                withAnimation(.snappy) {
+                                    selectedDate = MySchoolDateHelper.startOfDay(Date())
+                                }
+                            }
+                            .font(.subheadline.weight(.semibold))
+                        }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -107,7 +139,6 @@ struct DiaryTabView: View {
 
             LazyVStack(spacing: 10) {
                 ForEach(items) { item in
-                    // Плашка перемены / до первого урока — прямо перед нужным уроком
                     if isTodaySelected {
                         if case .inBreak(let next, _, _) = timerState, next.id == item.id {
                             InlineBreakPill(
@@ -215,14 +246,14 @@ private struct WeekStripCard: View {
                             Text("\(calendar.component(.day, from: date))")
                                 .font(.system(.subheadline, design: .rounded, weight: isSelected || isToday ? .bold : .semibold))
                                 .foregroundStyle(
-                                    isSelected ? .white : (isToday ? Color.accentColor : .primary)
+                                    isSelected ? Color.white : (isToday ? Color.accentColor : Color.primary)
                                 )
 
                             Circle()
                                 .fill(
                                     isSelected
-                                    ? .white
-                                    : (hasLessons ? Color.accentColor.opacity(0.55) : .clear)
+                                    ? Color.white
+                                    : (hasLessons ? Color.accentColor.opacity(0.55) : Color.clear)
                                 )
                                 .frame(width: 4, height: 4)
                         }
@@ -256,7 +287,7 @@ private struct WeekStripCard: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.03), radius: 8, y: 3)
+        .shadow(color: Color.black.opacity(0.03), radius: 8, y: 3)
     }
 }
 
@@ -283,14 +314,8 @@ private struct InlineBreakPill: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(
-            Capsule()
-                .fill(tint.opacity(0.12))
-        )
-        .overlay(
-            Capsule()
-                .strokeBorder(tint.opacity(0.25), lineWidth: 1)
-        )
+        .background(Capsule().fill(tint.opacity(0.12)))
+        .overlay(Capsule().strokeBorder(tint.opacity(0.25), lineWidth: 1))
         .padding(.vertical, 2)
     }
 }
@@ -361,7 +386,6 @@ private struct LessonRowCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
-                // Левая колонка: номер + время
                 VStack(spacing: 5) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -382,7 +406,7 @@ private struct LessonRowCard: View {
                     VStack(spacing: 1) {
                         Text(item.startTimeText)
                             .font(.system(.caption2, design: .rounded, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(isActiveNow ? Color.accentColor : .secondary)
+                            .foregroundStyle(isActiveNow ? Color.accentColor : Color.secondary)
                         Text(item.endTimeText)
                             .font(.system(.caption2, design: .rounded).monospacedDigit())
                             .foregroundStyle(.tertiary)
@@ -390,13 +414,12 @@ private struct LessonRowCard: View {
                 }
                 .frame(width: 40)
 
-                // Центр: предмет, кабинет, учитель, ДЗ
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .center, spacing: 6) {
                         Text(item.subjectTitle)
                             .font(.system(.headline, design: .rounded, weight: .bold))
                             .strikethrough(item.lesson.isCancelled, color: .red)
-                            .foregroundStyle(item.lesson.isCancelled ? .secondary : .primary)
+                            .foregroundStyle(item.lesson.isCancelled ? Color.secondary : Color.primary)
                             .lineLimit(1)
 
                         if let room = item.resolvedRoom {
@@ -408,7 +431,7 @@ private struct LessonRowCard: View {
                                     Capsule()
                                         .fill(isActiveNow ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill))
                                 )
-                                .foregroundStyle(isActiveNow ? Color.accentColor : .secondary)
+                                .foregroundStyle(isActiveNow ? Color.accentColor : Color.secondary)
                         }
                     }
 
@@ -461,7 +484,6 @@ private struct LessonRowCard: View {
 
                 Spacer(minLength: 4)
 
-                // Правая колонка: оценки и Н
                 VStack(alignment: .trailing, spacing: 6) {
                     if item.lesson.isSkipped {
                         Text("Н")
@@ -477,7 +499,6 @@ private struct LessonRowCard: View {
                 }
             }
 
-            // Живая плашка прогресса прямо внутри активного урока
             if isActiveNow {
                 VStack(spacing: 6) {
                     HStack {
@@ -528,7 +549,7 @@ private struct LessonRowCard: View {
                 )
         )
         .shadow(
-            color: isActiveNow ? Color.accentColor.opacity(0.16) : .black.opacity(0.03),
+            color: isActiveNow ? Color.accentColor.opacity(0.16) : Color.black.opacity(0.03),
             radius: isActiveNow ? 12 : 6,
             y: isActiveNow ? 4 : 2
         )

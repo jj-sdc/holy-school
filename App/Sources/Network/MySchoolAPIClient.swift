@@ -97,11 +97,15 @@ final class MySchoolAPIClient: Sendable {
     }
 
     func fetchLessons(studentId: String, intervalIds: [String]) async throws -> [LessonDTO] {
-        let req = intervalIds.map {
-            DatamartRequestItem(intervalId: $0, objType: .studentLessons, studentId: studentId)
+        var all: [LessonDTO] = []
+        for chunk in chunked(intervalIds, size: 12) {
+            let req = chunk.map {
+                DatamartRequestItem(intervalId: $0, objType: .studentLessons, studentId: studentId)
+            }
+            let blocks = try await fetchDatamart(items: req, as: LessonDTO.self)
+            all.append(contentsOf: blocks.flatMap { $0.data ?? [] })
         }
-        let blocks = try await fetchDatamart(items: req, as: LessonDTO.self)
-        return deduplicate(blocks.flatMap { $0.data ?? [] }, by: \.stableId)
+        return deduplicate(all, by: \.stableId)
     }
 
     func fetchHomeworks(studentId: String, intervalIds: [String]) async throws -> [HomeworkDTO] {
@@ -113,11 +117,15 @@ final class MySchoolAPIClient: Sendable {
     }
 
     func fetchMarks(studentId: String, intervalIds: [String]) async throws -> [MarkDTO] {
-        let req = intervalIds.map {
-            DatamartRequestItem(intervalId: $0, objType: .studentMarks, studentId: studentId)
+        var all: [MarkDTO] = []
+        for chunk in chunked(intervalIds, size: 12) {
+            let req = chunk.map {
+                DatamartRequestItem(intervalId: $0, objType: .studentMarks, studentId: studentId)
+            }
+            let blocks = try await fetchDatamart(items: req, as: MarkDTO.self)
+            all.append(contentsOf: blocks.flatMap { $0.data ?? [] })
         }
-        let blocks = try await fetchDatamart(items: req, as: MarkDTO.self)
-        return deduplicate(blocks.flatMap { $0.data ?? [] }, by: \.stableId)
+        return deduplicate(all, by: \.stableId)
     }
 
     func fetchPeriodMarks(studentId: String, year: String) async throws -> [PeriodMarksWrapperDTO] {
@@ -146,7 +154,6 @@ final class MySchoolAPIClient: Sendable {
         return dto.homeworks ?? []
     }
 
-    /// Лёгкий запрос для Keep-Alive и проверки живости сессии
     func pingSession() async -> Bool {
         do {
             let students = try await fetchStudents()
@@ -156,7 +163,6 @@ final class MySchoolAPIClient: Sendable {
         }
     }
 
-    /// Полная загрузка данных дневника за актуальный период
     func fetchFullSnapshot(around date: Date = Date()) async throws -> DiarySnapshot {
         async let yearTask = fetchCurrentYear()
         async let studentsTask = fetchStudents()
@@ -171,9 +177,10 @@ final class MySchoolAPIClient: Sendable {
         let studentId = student.studentId
         try? KeychainManager.shared.saveString(studentId, for: .studentId)
 
+        let weeksFromSept = weeksSinceSchoolYearStart(from: date)
         let lessonIntervals = MySchoolDateHelper.weekIntervalIds(around: date, weeksBack: 4, weeksForward: 2)
-        let markIntervals = MySchoolDateHelper.weekIntervalIds(around: date, weeksBack: 8, weeksForward: 1)
-        let homeworkIntervals = MySchoolDateHelper.weekIntervalIds(around: date, weeksBack: 1, weeksForward: 2)
+        let markIntervals = MySchoolDateHelper.weekIntervalIds(around: date, weeksBack: weeksFromSept, weeksForward: 1)
+        let homeworkIntervals = MySchoolDateHelper.weekIntervalIds(around: date, weeksBack: 2, weeksForward: 2)
         let statIntervals = MySchoolDateHelper.weekIntervalIds(around: date, weeksBack: 1, weeksForward: 0)
 
         async let classesTask = fetchClasses(studentId: studentId, year: year)
@@ -274,7 +281,6 @@ final class MySchoolAPIClient: Sendable {
             throw MySchoolAPIError.unauthorized
         }
 
-        // Если Госуслуги молча перекинули на страницу входа ЕСИА
         if let finalHost = httpResponse.url?.host?.lowercased(), finalHost.contains("esia") {
             throw MySchoolAPIError.unauthorized
         }
@@ -334,6 +340,32 @@ final class MySchoolAPIClient: Sendable {
             }
         }
         try? KeychainManager.shared.saveCookies(existing)
+    }
+
+    private func weeksSinceSchoolYearStart(from date: Date) -> Int {
+        let cal = MySchoolDateHelper.calendar
+        let comps = cal.dateComponents([.year, .month], from: date)
+        let year = comps.year ?? 2026
+        let month = comps.month ?? 9
+        let startYear = month >= 9 ? year : (year - 1)
+
+        var startComps = DateComponents()
+        startComps.year = startYear
+        startComps.month = 9
+        startComps.day = 1
+
+        guard let sept1 = cal.date(from: startComps),
+              let days = cal.dateComponents([.day], from: sept1, to: date).day else {
+            return 18
+        }
+        return min(42, max(10, (days / 7) + 2))
+    }
+
+    private func chunked<T>(_ array: [T], size: Int) -> [[T]] {
+        guard size > 0, !array.isEmpty else { return [] }
+        return stride(from: 0, to: array.count, by: size).map {
+            Array(array[$0..<min($0 + size, array.count)])
+        }
     }
 
     private func deduplicate<Element, Key: Hashable>(

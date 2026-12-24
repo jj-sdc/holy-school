@@ -30,9 +30,11 @@ final class AppViewModel: ObservableObject {
         isAuthenticated = KeychainManager.shared.hasActiveSessionCookie() || snapshot != nil
         hasTOTPConfig = SilentAutoLoginCoordinator.hasStoredCredentials
 
-        if faceIDEnabled && isAuthenticated {
+        if isAuthenticated && (faceIDEnabled || LocalUserStore.shared.isPasscodeEnabled) {
             isLocked = true
-            await unlockWithBiometrics()
+            if faceIDEnabled {
+                await unlockWithBiometrics()
+            }
         }
 
         if KeychainManager.shared.hasActiveSessionCookie() {

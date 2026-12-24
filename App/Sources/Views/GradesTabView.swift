@@ -17,18 +17,18 @@ struct GradesTabView: View {
     @State private var selectedSubject: SubjectGradeSummary?
 
     private var studyPeriods: [StudyPeriodDTO] {
-        (viewModel.snapshot?.classes.first?.periods ?? [])
-            .filter { $0.periodIsStudy?.value != false && ($0.periodId?.isEmpty == false) }
+        DiaryAnalyticsEngine.studyPeriods(in: viewModel.snapshot)
     }
 
-    private var activePeriodFilter: String? {
-        selectedPeriodTag == "ALL" ? nil : selectedPeriodTag
+    private var selectedPeriod: StudyPeriodDTO? {
+        guard selectedPeriodTag != "ALL" else { return nil }
+        return studyPeriods.first { periodKey($0) == selectedPeriodTag }
     }
 
     private var summaries: [SubjectGradeSummary] {
         DiaryAnalyticsEngine.subjectSummaries(
             in: viewModel.snapshot,
-            periodId: activePeriodFilter
+            period: selectedPeriod
         )
     }
 
@@ -53,27 +53,30 @@ struct GradesTabView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("Раздел", selection: $mode) {
-                    ForEach(GradesSectionMode.allCases) { item in
-                        Text(item.rawValue).tag(item)
+            ScrollView {
+                VStack(spacing: 14) {
+                    Picker("Раздел", selection: $mode) {
+                        ForEach(GradesSectionMode.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+
+                    if mode == .grades {
+                        gradesContent
+                    } else {
+                        radarContent
                     }
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(Color(.systemBackground))
-
-                Divider()
-
-                if mode == .grades {
-                    gradesContent
-                } else {
-                    radarContent
-                }
+                .padding(.bottom, 24)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle(mode == .grades ? "Оценки" : "Радар")
+            .refreshable {
+                await viewModel.refreshData()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -83,6 +86,7 @@ struct GradesTabView: View {
                             ProgressView()
                         } else {
                             Image(systemName: "arrow.clockwise")
+                                .fontWeight(.semibold)
                         }
                     }
                     .disabled(viewModel.isLoading)
@@ -103,76 +107,101 @@ struct GradesTabView: View {
     // MARK: - Grades List
 
     private var gradesContent: some View {
-        ScrollView {
-            LazyVStack(spacing: 12) {
-                if !studyPeriods.isEmpty {
-                    HStack {
-                        Text("Период")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Picker("Период", selection: $selectedPeriodTag) {
-                            Text("Все загруженные").tag("ALL")
-                            ForEach(studyPeriods, id: \.periodId) { period in
-                                if let id = period.periodId {
-                                    Text(periodLabel(period)).tag(id)
+        VStack(spacing: 14) {
+            // Аккуратные капсулы выбора четверти (не вылезают за края)
+            if !studyPeriods.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(studyPeriods.enumerated()), id: \.offset) { _, period in
+                            let key = periodKey(period)
+                            PeriodChipButton(
+                                title: shortPeriodLabel(period),
+                                isSelected: selectedPeriodTag == key
+                            ) {
+                                withAnimation(.snappy) {
+                                    selectedPeriodTag = key
                                 }
                             }
                         }
-                        .pickerStyle(.menu)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-                }
 
-                // Сводная карточка GPA
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Средний балл")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if let gpa = overallGPA {
-                            Text(String(format: "%.2f", gpa))
-                                .font(.system(size: 32, weight: .bold, design: .rounded))
-                                .foregroundStyle(store.gradeThresholds.color(for: gpa))
-                        } else {
-                            Text("—")
-                                .font(.title.bold())
-                                .foregroundStyle(.secondary)
+                        PeriodChipButton(
+                            title: "За год",
+                            isSelected: selectedPeriodTag == "ALL"
+                        ) {
+                            withAnimation(.snappy) {
+                                selectedPeriodTag = "ALL"
+                            }
                         }
                     }
+                    .padding(.horizontal, 16)
+                }
+            }
 
-                    Spacer()
-
-                    VStack(alignment: .trailing, spacing: 6) {
-                        Label("\(totalMarksCount) оценок", systemImage: "star.fill")
-                            .font(.caption.weight(.medium))
+            // Сводная карточка GPA
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Средний балл")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    if let gpa = overallGPA {
+                        Text(String(format: "%.2f", gpa))
+                            .font(.system(size: 34, weight: .bold, design: .rounded))
+                            .foregroundStyle(store.gradeThresholds.color(for: gpa))
+                    } else {
+                        Text("—")
+                            .font(.title.bold())
                             .foregroundStyle(.secondary)
-                        Label("\(totalSkipsCount) пропусков", systemImage: "person.fill.xmark")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(totalSkipsCount > 0 ? .orange : .secondary)
                     }
                 }
-                .padding(16)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
 
-                if summaries.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "chart.bar.xaxis")
-                            .font(.largeTitle)
-                            .foregroundStyle(.secondary)
-                        Text("Оценок за этот период нет")
-                            .font(.headline)
-                        Text("Попробуй выбрать «Все загруженные» или обновить дневник.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 48)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-                } else {
+                Spacer()
+
+                VStack(alignment: .trailing, spacing: 6) {
+                    Label("\(totalMarksCount) оценок", systemImage: "star.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Label("\(totalSkipsCount) пропусков", systemImage: "person.fill.xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(totalSkipsCount > 0 ? Color.orange : Color.secondary)
+                }
+            }
+            .padding(16)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+            )
+            .padding(.horizontal, 16)
+
+            if summaries.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "chart.bar.xaxis")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("Оценок за этот период нет")
+                        .font(.system(.headline, design: .rounded, weight: .bold))
+                    Text("Потяни экран вниз, чтобы подгрузить все четверти с 1 сентября.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 48)
+                .padding(.horizontal, 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Color(.secondarySystemGroupedBackground))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                )
+                .padding(.horizontal, 16)
+            } else {
+                LazyVStack(spacing: 10) {
                     ForEach(summaries) { summary in
                         Button {
                             selectedSubject = summary
@@ -185,65 +214,106 @@ struct GradesTabView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 16)
             }
-            .padding(16)
-        }
-        .refreshable {
-            await viewModel.refreshData()
         }
     }
 
     // MARK: - Ask Radar
 
     private var radarContent: some View {
-        ScrollView {
-            LazyVStack(spacing: 12) {
-                HStack(spacing: 10) {
-                    Image(systemName: "scope")
-                        .font(.title3)
-                        .foregroundStyle(.red)
-                    Text("Оценка шанса, что спросят: учитывает число оценок, давность последней, спорный балл и ближайшие уроки.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "scope")
+                    .font(.title3)
+                    .foregroundStyle(.red)
+                Text("Оценка шанса, что спросят: число оценок в четверти, давность последней, спорный балл и ближайшие уроки.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+            )
+            .padding(.horizontal, 16)
 
-                if radarItems.isEmpty {
-                    Text("Недостаточно данных для расчёта радара.")
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 48)
-                } else {
+            if radarItems.isEmpty {
+                Text("Недостаточно данных для расчёта радара.")
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 48)
+            } else {
+                LazyVStack(spacing: 10) {
                     ForEach(radarItems) { item in
                         AskRadarCard(item: item)
                     }
                 }
+                .padding(.horizontal, 16)
             }
-            .padding(16)
-        }
-        .refreshable {
-            await viewModel.refreshData()
         }
     }
 
     private func selectInitialPeriodIfNeeded() {
-        guard !didPickInitialPeriod else { return }
-        if let activeId = DiaryAnalyticsEngine.activePeriod(in: viewModel.snapshot)?.periodId,
-           !activeId.isEmpty {
-            let hasMarksInActive = !DiaryAnalyticsEngine.subjectSummaries(
-                in: viewModel.snapshot,
-                periodId: activeId
-            ).isEmpty
-            selectedPeriodTag = hasMarksInActive ? activeId : "ALL"
-            didPickInitialPeriod = true
+        guard !didPickInitialPeriod, !studyPeriods.isEmpty else { return }
+        if let active = DiaryAnalyticsEngine.activePeriod(in: viewModel.snapshot) {
+            selectedPeriodTag = periodKey(active)
+        } else {
+            selectedPeriodTag = "ALL"
         }
+        didPickInitialPeriod = true
     }
 
-    private func periodLabel(_ period: StudyPeriodDTO) -> String {
+    private func periodKey(_ period: StudyPeriodDTO) -> String {
+        if let id = period.periodId, !id.isEmpty { return id }
+        return "\(period.periodNum?.value ?? "")_\(period.periodStartDate ?? "")"
+    }
+
+    private func shortPeriodLabel(_ period: StudyPeriodDTO) -> String {
         let num = period.periodNum?.value ?? ""
-        let desc = period.periodTypeDescription ?? "Период"
-        return num.isEmpty ? desc : "\(num) \(desc.lowercased())"
+        let desc = (period.periodTypeDescription ?? "Четверть").lowercased()
+        if desc.contains("четв") {
+            return num.isEmpty ? "Четверть" : "\(num) четв."
+        }
+        if desc.contains("триместр") {
+            return num.isEmpty ? "Триместр" : "\(num) трим."
+        }
+        if desc.contains("полугод") {
+            return num.isEmpty ? "Полугодие" : "\(num) полуг."
+        }
+        return num.isEmpty ? desc.capitalized : "\(num) \(desc)"
+    }
+}
+
+// MARK: - Period Chip
+
+private struct PeriodChipButton: View {
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(
+                    Capsule()
+                        .fill(isSelected ? Color.accentColor : Color(.secondarySystemGroupedBackground))
+                )
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .overlay(
+                    Capsule()
+                        .strokeBorder(isSelected ? Color.clear : Color.primary.opacity(0.07), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -257,7 +327,7 @@ private struct SubjectGradeCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text(summary.subjectName)
-                    .font(.headline)
+                    .font(.system(.headline, design: .rounded, weight: .bold))
                     .lineLimit(1)
 
                 Spacer()
@@ -273,7 +343,7 @@ private struct SubjectGradeCard: View {
 
                 if let avg = summary.weightedAverage {
                     Text(String(format: "%.2f", avg))
-                        .font(.title3.bold().monospacedDigit())
+                        .font(.system(.title3, design: .rounded, weight: .bold).monospacedDigit())
                         .foregroundStyle(thresholds.color(for: avg))
                 } else {
                     Text("—")
@@ -285,7 +355,7 @@ private struct SubjectGradeCard: View {
             if !summary.marks.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(summary.marks.prefix(12), id: \.stableId) { mark in
+                        ForEach(summary.marks.prefix(14), id: \.stableId) { mark in
                             MarkBadgeView(mark: mark, thresholds: thresholds)
                         }
                     }
@@ -307,12 +377,19 @@ private struct SubjectGradeCard: View {
                 Spacer()
 
                 Label("Калькулятор", systemImage: "plusminus")
-                    .font(.caption2.weight(.medium))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
             }
         }
         .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+        )
     }
 }
 
@@ -326,7 +403,7 @@ private struct AskRadarCard: View {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.subjectName)
-                        .font(.headline)
+                        .font(.system(.headline, design: .rounded, weight: .bold))
                         .lineLimit(1)
 
                     HStack(spacing: 8) {
@@ -343,7 +420,7 @@ private struct AskRadarCard: View {
 
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("\(item.score)%")
-                        .font(.title3.bold().monospacedDigit())
+                        .font(.system(.title3, design: .rounded, weight: .bold).monospacedDigit())
                         .foregroundStyle(item.level.color)
                     Text(item.level.title)
                         .font(.caption2.bold())
@@ -359,7 +436,14 @@ private struct AskRadarCard: View {
                 .foregroundStyle(.secondary)
         }
         .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+        )
     }
 }
 
@@ -394,7 +478,6 @@ private struct SubjectCalculatorSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                // Текущий и прогнозный балл
                 Section {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -433,7 +516,6 @@ private struct SubjectCalculatorSheet: View {
                     .padding(.vertical, 4)
                 }
 
-                // Симулятор добавления оценок
                 Section("Прикинуть оценки") {
                     Picker("Вес оценки", selection: $selectedWeight) {
                         Text("×1").tag(1.0)
@@ -500,7 +582,6 @@ private struct SubjectCalculatorSheet: View {
                     }
                 }
 
-                // Советы до цели
                 if !advices.isEmpty {
                     Section("Что нужно для исправления (вес ×1)") {
                         ForEach(advices, id: \.targetGrade) { advice in
@@ -520,7 +601,6 @@ private struct SubjectCalculatorSheet: View {
                     }
                 }
 
-                // Все реальные оценки по предмету
                 Section("История оценок (\(summary.marks.count))") {
                     if summary.marks.isEmpty {
                         Text("Оценок пока нет")

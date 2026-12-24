@@ -77,8 +77,8 @@ struct HomeworkTabView: View {
         let sortedDays = byDay.sorted { lhs, rhs in
             let lDate = lhs.value.0 ?? .distantFuture
             let rDate = rhs.value.0 ?? .distantFuture
-            // Просроченные удобнее видеть от самых свежих к старым
-            return filter == .overdue ? (lDate > rDate) : (lDate < rDate)
+            // Просроченные и готовые — от свежих к старым
+            return (filter == .overdue || filter == .completed) ? (lDate > rDate) : (lDate < rDate)
         }
 
         return sortedDays.map { key, pair in

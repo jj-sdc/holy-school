@@ -162,7 +162,7 @@ enum AskRiskLevel: Int, Comparable, Sendable {
 struct AskRadarItem: Identifiable, Hashable, Sendable {
     let id: String
     let subjectName: String
-    let score: Int // 0...100
+    let score: Int
     let level: AskRiskLevel
     let markCount: Int
     let daysSinceLastMark: Int?
@@ -333,20 +333,57 @@ enum DiaryAnalyticsEngine {
         return .afterSchool(completedCount: activeLessons.count)
     }
 
+    // MARK: - Recent Bad Marks (for Welcome Greeting)
+
+    static func hasRecentTwo(
+        in snapshot: DiarySnapshot?,
+        days: Int = 4,
+        now: Date = Date()
+    ) -> Bool {
+        guard let snapshot else { return false }
+        let cal = MySchoolDateHelper.calendar
+        let startCutoff = cal.date(byAdding: .day, value: -days, to: cal.startOfDay(for: now)) ?? now
+
+        return snapshot.marks.contains { mark in
+            guard mark.numericValue == 2,
+                  let mDate = MySchoolDateHelper.parseDate(mark.markDate) else {
+                return false
+            }
+            return mDate >= startCutoff
+        }
+    }
+
     // MARK: - Grades & Calculator
 
-    static func activePeriod(in snapshot: DiarySnapshot?, at date: Date = Date()) -> StudyPeriodDTO? {
-        guard let periods = snapshot?.classes.first?.periods else { return nil }
-        let studyPeriods = periods.filter { $0.periodIsStudy?.value != false }
+    static func studyPeriods(in snapshot: DiarySnapshot?) -> [StudyPeriodDTO] {
+        (snapshot?.classes.first?.periods ?? [])
+            .filter { $0.periodIsStudy?.value != false }
+            .sorted { lhs, rhs in
+                let lStart = MySchoolDateHelper.parseDate(lhs.periodStartDate) ?? .distantFuture
+                let rStart = MySchoolDateHelper.parseDate(rhs.periodStartDate) ?? .distantFuture
+                return lStart < rStart
+            }
+    }
 
-        for period in studyPeriods {
+    static func activePeriod(in snapshot: DiarySnapshot?, at date: Date = Date()) -> StudyPeriodDTO? {
+        let periods = studyPeriods(in: snapshot)
+        let today = MySchoolDateHelper.startOfDay(date)
+
+        for period in periods {
             if let start = MySchoolDateHelper.parseDate(period.periodStartDate),
                let end = MySchoolDateHelper.parseDate(period.periodEndDate),
-               date >= start && date <= end {
+               today >= start && today <= end {
                 return period
             }
         }
-        return studyPeriods.last ?? periods.last
+        // Если сейчас каникулы — берём последнюю начавшуюся четверть
+        if let lastStarted = periods.last(where: {
+            guard let start = MySchoolDateHelper.parseDate($0.periodStartDate) else { return false }
+            return start <= today
+        }) {
+            return lastStarted
+        }
+        return periods.first
     }
 
     static func weightedAverage(
@@ -450,13 +487,30 @@ enum DiaryAnalyticsEngine {
 
     static func subjectSummaries(
         in snapshot: DiarySnapshot?,
-        periodId: String? = nil
+        period: StudyPeriodDTO? = nil
     ) -> [SubjectGradeSummary] {
         guard let snapshot else { return [] }
 
+        let pStart = period.flatMap { MySchoolDateHelper.parseDate($0.periodStartDate) }
+        let pEnd = period.flatMap { MySchoolDateHelper.parseDate($0.periodEndDate) }
+        let targetPeriodId = period?.periodId
+
         let filteredMarks = snapshot.marks.filter { mark in
-            guard let periodId, !periodId.isEmpty else { return true }
-            return mark.periodId == periodId || mark.periodId == nil
+            guard period != nil else { return true }
+
+            // 1. Сначала пробуем совпадение по диапазону дат четверти (самый надёжный способ в Госуслугах)
+            if let start = pStart, let end = pEnd,
+               let markDate = MySchoolDateHelper.parseDate(mark.markDate) {
+                return markDate >= start && markDate <= end
+            }
+
+            // 2. Резерв — совпадение по periodId
+            if let pid = targetPeriodId, !pid.isEmpty,
+               let mPid = mark.periodId, !mPid.isEmpty {
+                return mPid == pid
+            }
+
+            return false
         }
 
         var marksBySubject: [String: [MarkDTO]] = [:]
@@ -467,6 +521,10 @@ enum DiaryAnalyticsEngine {
 
         var skipsBySubject: [String: Int] = [:]
         for lesson in snapshot.lessons where lesson.isSkipped {
+            if let start = pStart, let end = pEnd,
+               let lDate = MySchoolDateHelper.parseDate(lesson.startDatetime) {
+                guard lDate >= start && lDate <= end else { continue }
+            }
             let subject = cleanSubjectName(lesson.subjectName)
             skipsBySubject[subject, default: 0] += 1
         }
@@ -474,7 +532,7 @@ enum DiaryAnalyticsEngine {
         var periodMarksMap: [String: PeriodMarkDTO] = [:]
         for wrapper in snapshot.periodMarks {
             for pm in (wrapper.periods ?? []) {
-                if let periodId, !periodId.isEmpty, pm.periodId != periodId { continue }
+                if let pid = targetPeriodId, !pid.isEmpty, pm.periodId != pid { continue }
                 let subject = cleanSubjectName(pm.subjectName)
                 periodMarksMap[subject] = pm
             }
@@ -508,7 +566,7 @@ enum DiaryAnalyticsEngine {
         return avgs.reduce(0, +) / Double(avgs.count)
     }
 
-    // MARK: - Ask Radar ("Спросят / не спросят")
+    // MARK: - Ask Radar
 
     static func askRadar(
         in snapshot: DiarySnapshot?,
@@ -517,8 +575,8 @@ enum DiaryAnalyticsEngine {
     ) -> [AskRadarItem] {
         guard let snapshot else { return [] }
 
-        let activePeriodId = activePeriod(in: snapshot, at: now)?.periodId
-        let summaries = subjectSummaries(in: snapshot, periodId: activePeriodId)
+        let currentPeriod = activePeriod(in: snapshot, at: now)
+        let summaries = subjectSummaries(in: snapshot, period: currentPeriod)
 
         let cal = MySchoolDateHelper.calendar
         let todayStart = cal.startOfDay(for: now)
@@ -559,10 +617,9 @@ enum DiaryAnalyticsEngine {
             var score = 15
             var reasons: [String] = []
 
-            // 1. Мало оценок в четверти
             if count == 0 {
                 score += 45
-                reasons.append("Нет оценок в периоде")
+                reasons.append("Нет оценок в четверти")
             } else if count <= 2 {
                 score += 32
                 reasons.append("Мало оценок (\(count))")
@@ -571,7 +628,6 @@ enum DiaryAnalyticsEngine {
                 reasons.append("Всего 3 оценки")
             }
 
-            // 2. Давно не спрашивали
             if let days = daysSince {
                 if days >= 14 {
                     score += 30
@@ -585,7 +641,6 @@ enum DiaryAnalyticsEngine {
                 }
             }
 
-            // 3. Спорный средний балл
             if let avg {
                 let borders = [thresholds.five, thresholds.four, thresholds.three]
                 if borders.contains(where: { abs(avg - $0) <= 0.12 }) {
@@ -594,7 +649,6 @@ enum DiaryAnalyticsEngine {
                 }
             }
 
-            // 4. Урок сегодня/завтра
             if hasUpcoming {
                 score += 12
                 reasons.append("Урок в ближайшие 2 дня")
