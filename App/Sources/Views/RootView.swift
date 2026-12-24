@@ -136,7 +136,7 @@ struct RootView: View {
                 }
             }
         }
-
+    }
     private func recomputeBadge() {
         cachedHomeworkBadge = DiaryAnalyticsEngine.allHomeworks(in: viewModel.snapshot, store: store)
             .filter { !$0.isCompleted && !$0.isOverdue }
