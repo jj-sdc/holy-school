@@ -53,15 +53,19 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func handleReturnFromBackground() async {
+    func lockImmediatelyIfNeeded() {
         guard isAuthenticated else { return }
-        let shouldLock = faceIDEnabled || LocalUserStore.shared.isPasscodeEnabled
-        if shouldLock {
+        if faceIDEnabled || LocalUserStore.shared.isPasscodeEnabled {
             isLocked = true
             faceIDNeedsRetry = false
-            if faceIDEnabled {
-                await unlockWithBiometrics()
-            }
+        }
+    }
+
+    func handleReturnFromBackground() async {
+        guard isAuthenticated else { return }
+        lockImmediatelyIfNeeded()
+        if isLocked && faceIDEnabled {
+            await unlockWithBiometrics()
         }
     }
 

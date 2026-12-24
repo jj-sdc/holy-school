@@ -77,7 +77,7 @@ struct MoreTabView: View {
                             }
 
                             if let snap = viewModel.snapshot {
-                                Text("Обновлено: \(snap.fetchedAt.formatted(date: .abbreviated, time: .shortened))")
+                                Text("Обновлено: \(snap.fetchedAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Locale(identifier: "ru_RU"))))")
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
                             }
@@ -97,11 +97,12 @@ struct MoreTabView: View {
                 .onChange(of: avatarPickerItem) { _, newItem in
                     guard let newItem else { return }
                     Task {
-                        if let data = try? await newItem.loadTransferable(type: Data.self),
-                           let uiImage = UIImage(data: data) {
+                        let data = try? await newItem.loadTransferable(type: Data.self)
+                        avatarPickerItem = nil
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        if let data, let uiImage = UIImage(data: data) {
                             cropAvatarItem = AvatarCropItem(image: uiImage)
                         }
-                        avatarPickerItem = nil
                     }
                 }
 
@@ -234,14 +235,16 @@ struct MoreTabView: View {
                     }
                 }
             }
-            
-            .scrollContentBackground(.hidden).navigationTitle("Ещё")
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 96, for: .scrollContent)
+            .navigationTitle("Ещё")
             .sheet(isPresented: $showPasscodeSetup) {
-                PasscodeSetupSheet(store: store).fullScreenCover(item: $cropAvatarItem) { item in
+                PasscodeSetupSheet(store: store)
+            }
+            .fullScreenCover(item: $cropAvatarItem) { item in
                 AvatarCropperView(image: item.image) { croppedData in
                     store.saveAvatar(croppedData)
                 }
-            }
             }
             .confirmationDialog("Код-пароль", isPresented: $showPasscodeOptions, titleVisibility: .visible) {
                 Button("Сменить код-пароль") {

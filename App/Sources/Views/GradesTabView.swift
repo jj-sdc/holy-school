@@ -70,7 +70,7 @@ struct GradesTabView: View {
                         radarContent
                     }
                 }
-                .padding(.bottom, 24)
+                .padding(.bottom, 100)
             }
             .background(Color.clear)
             .navigationTitle(mode == .grades ? "Оценки" : "Радар")
@@ -108,7 +108,6 @@ struct GradesTabView: View {
 
     private var gradesContent: some View {
         VStack(spacing: 14) {
-            // Аккуратные капсулы выбора четверти (не вылезают за края)
             if !studyPeriods.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -137,7 +136,6 @@ struct GradesTabView: View {
                 }
             }
 
-            // Сводная карточка GPA
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Средний балл")
@@ -323,9 +321,13 @@ private struct SubjectGradeCard: View {
     let summary: SubjectGradeSummary
     let thresholds: GradeThresholds
 
+    private var isUnattested: Bool {
+        summary.missingMarksForAttestation != nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(summary.subjectName)
                     .font(.system(.headline, design: .rounded, weight: .bold))
                     .lineLimit(1)
@@ -339,6 +341,13 @@ private struct SubjectGradeCard: View {
                         .padding(.vertical, 3)
                         .background(Color.accentColor.opacity(0.14), in: Capsule())
                         .foregroundStyle(Color.accentColor)
+                } else if isUnattested {
+                    Text("Неаттестация")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.red.opacity(0.14), in: Capsule())
+                        .foregroundStyle(Color.red)
                 }
 
                 if let avg = summary.weightedAverage {
@@ -361,6 +370,25 @@ private struct SubjectGradeCard: View {
                     }
                     .padding(.vertical, 2)
                 }
+            } else {
+                Text("Оценок пока нет")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let missing = summary.missingMarksForAttestation {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Color.red)
+                    Text("Неаттестация · не хватает \(missing) \(missing == 1 ? "оценки" : "оценок")")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.red)
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
             HStack {
@@ -388,7 +416,10 @@ private struct SubjectGradeCard: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                .strokeBorder(
+                    isUnattested ? Color.red.opacity(0.35) : Color.primary.opacity(0.06),
+                    lineWidth: 1
+                )
         )
     }
 }
@@ -478,6 +509,23 @@ private struct SubjectCalculatorSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                if let missing = summary.missingMarksForAttestation {
+                    let left = max(0, missing - simulated.count)
+                    Section {
+                        HStack(spacing: 8) {
+                            Image(systemName: left > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .foregroundStyle(left > 0 ? Color.red : Color.green)
+                            Text(
+                                left > 0
+                                ? "Неаттестация: не хватает \(left) \(left == 1 ? "оценки" : "оценок")"
+                                : "С этими оценками аттестация закрыта"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(left > 0 ? Color.red : Color.green)
+                        }
+                    }
+                }
+
                 Section {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {

@@ -261,7 +261,7 @@ struct AppLockOverlayView: View {
                         VStack(spacing: 4) {
                             Text("holy diary")
                                 .font(.system(.title3, design: .rounded, weight: .bold))
-                            Text("Код-пароль для \(firstName)")
+                            Text("Введи код-пароль")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                         }

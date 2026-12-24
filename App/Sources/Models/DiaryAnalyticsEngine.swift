@@ -123,6 +123,8 @@ struct SubjectGradeSummary: Identifiable, Hashable, Sendable {
     let periodFact: String?
     let periodPlan: String?
     let skipsCount: Int
+    let lessonsPerWeek: Int?
+    let missingMarksForAttestation: Int?
 
     var markCount: Int { marks.count }
 
@@ -333,23 +335,21 @@ enum DiaryAnalyticsEngine {
         return .afterSchool(completedCount: activeLessons.count)
     }
 
-    // MARK: - Recent Bad Marks (for Welcome Greeting)
+    // MARK: - Today's Bad Marks (for Welcome Greeting)
 
     static func hasRecentTwo(
         in snapshot: DiarySnapshot?,
-        days: Int = 4,
         now: Date = Date()
     ) -> Bool {
         guard let snapshot else { return false }
         let cal = MySchoolDateHelper.calendar
-        let startCutoff = cal.date(byAdding: .day, value: -days, to: cal.startOfDay(for: now)) ?? now
 
         return snapshot.marks.contains { mark in
             guard mark.numericValue == 2,
                   let mDate = MySchoolDateHelper.parseDate(mark.markDate) else {
                 return false
             }
-            return mDate >= startCutoff
+            return cal.isDate(mDate, inSameDayAs: now)
         }
     }
 
@@ -376,7 +376,6 @@ enum DiaryAnalyticsEngine {
                 return period
             }
         }
-        // Если сейчас каникулы — берём последнюю начавшуюся четверть
         if let lastStarted = periods.last(where: {
             guard let start = MySchoolDateHelper.parseDate($0.periodStartDate) else { return false }
             return start <= today
@@ -487,24 +486,25 @@ enum DiaryAnalyticsEngine {
 
     static func subjectSummaries(
         in snapshot: DiarySnapshot?,
-        period: StudyPeriodDTO? = nil
+        period: StudyPeriodDTO? = nil,
+        now: Date = Date()
     ) -> [SubjectGradeSummary] {
         guard let snapshot else { return [] }
 
         let pStart = period.flatMap { MySchoolDateHelper.parseDate($0.periodStartDate) }
         let pEnd = period.flatMap { MySchoolDateHelper.parseDate($0.periodEndDate) }
         let targetPeriodId = period?.periodId
+        let todayStart = MySchoolDateHelper.startOfDay(now)
+        let isPeriodStarted = pStart.map { $0 <= todayStart } ?? true
 
         let filteredMarks = snapshot.marks.filter { mark in
             guard period != nil else { return true }
 
-            // 1. Сначала пробуем совпадение по диапазону дат четверти (самый надёжный способ в Госуслугах)
             if let start = pStart, let end = pEnd,
                let markDate = MySchoolDateHelper.parseDate(mark.markDate) {
                 return markDate >= start && markDate <= end
             }
 
-            // 2. Резерв — совпадение по periodId
             if let pid = targetPeriodId, !pid.isEmpty,
                let mPid = mark.periodId, !mPid.isEmpty {
                 return mPid == pid
@@ -538,7 +538,13 @@ enum DiaryAnalyticsEngine {
             }
         }
 
-        let allSubjects = Set(marksBySubject.keys).union(periodMarksMap.keys)
+        let weeklyFreqs = weeklyLessonFrequencies(in: snapshot)
+
+        var allSubjects = Set(marksBySubject.keys).union(periodMarksMap.keys)
+        // Подмешиваем предметы из расписания (даже если 0 оценок), чтобы показывать неаттестацию
+        if isPeriodStarted {
+            allSubjects.formUnion(weeklyFreqs.keys)
+        }
 
         return allSubjects.map { subject in
             let list = (marksBySubject[subject] ?? []).sorted {
@@ -546,15 +552,31 @@ enum DiaryAnalyticsEngine {
             }
             let avg = weightedAverage(marks: list)
             let pm = periodMarksMap[subject]
+            let fact = pm?.fivepointFact?.value ?? pm?.fact?.value
+            let hasFinalMark = !(fact?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let freq = weeklyFreqs[subject]
+            let gradedCount = list.filter { $0.numericValue != nil }.count
+
+            // Правило неаттестации: 1..3 урока/нед -> минимум freq * 3 оценок; >3 уроков/нед -> не показываем
+            var missingMarks: Int? = nil
+            if period != nil, isPeriodStarted, !hasFinalMark,
+               let freq, (1...3).contains(freq) {
+                let required = freq * 3
+                if gradedCount < required {
+                    missingMarks = required - gradedCount
+                }
+            }
 
             return SubjectGradeSummary(
                 id: subject,
                 subjectName: subject,
                 marks: list,
                 weightedAverage: avg,
-                periodFact: pm?.fivepointFact?.value ?? pm?.fact?.value,
+                periodFact: fact,
                 periodPlan: pm?.fivepointRecentPlan?.value ?? pm?.recentPlan?.value,
-                skipsCount: skipsBySubject[subject] ?? 0
+                skipsCount: skipsBySubject[subject] ?? 0,
+                lessonsPerWeek: freq,
+                missingMarksForAttestation: missingMarks
             )
         }
         .sorted { $0.subjectName.localizedCaseInsensitiveCompare($1.subjectName) == .orderedAscending }
@@ -576,7 +598,7 @@ enum DiaryAnalyticsEngine {
         guard let snapshot else { return [] }
 
         let currentPeriod = activePeriod(in: snapshot, at: now)
-        let summaries = subjectSummaries(in: snapshot, period: currentPeriod)
+        let summaries = subjectSummaries(in: snapshot, period: currentPeriod, now: now)
 
         let cal = MySchoolDateHelper.calendar
         let todayStart = cal.startOfDay(for: now)
@@ -588,7 +610,7 @@ enum DiaryAnalyticsEngine {
         for lesson in snapshot.lessons where !lesson.isCancelled {
             let name = cleanSubjectName(lesson.subjectName)
             let lower = name.lowercased()
-            if lower.contains("разг") || lower.contains("важн") || lower.contains("физкульт") {
+            if isNonGradedActivity(name) || lower.contains("физкульт") {
                 continue
             }
             allScheduledSubjects.insert(name)
@@ -602,8 +624,7 @@ enum DiaryAnalyticsEngine {
         let subjects = allScheduledSubjects.union(summaryMap.keys)
 
         return subjects.compactMap { subject -> AskRadarItem? in
-            let lower = subject.lowercased()
-            if lower.contains("разг") || lower.contains("важн") { return nil }
+            if isNonGradedActivity(subject) { return nil }
 
             let summary = summaryMap[subject]
             let count = summary?.markCount ?? 0
@@ -687,6 +708,37 @@ enum DiaryAnalyticsEngine {
     }
 
     // MARK: - Helpers
+
+    private static func weeklyLessonFrequencies(in snapshot: DiarySnapshot) -> [String: Int] {
+        let cal = MySchoolDateHelper.calendar
+        var countsBySubjectAndWeek: [String: [String: Int]] = [:]
+
+        for lesson in snapshot.lessons where !lesson.isCancelled {
+            let name = cleanSubjectName(lesson.subjectName)
+            guard !isNonGradedActivity(name) else { continue }
+            guard let date = MySchoolDateHelper.parseDate(lesson.startDatetime) else { continue }
+            let y = cal.component(.yearForWeekOfYear, from: date)
+            let w = cal.component(.weekOfYear, from: date)
+            countsBySubjectAndWeek[name, default: [:]]["\(y)-\(w)", default: 0] += 1
+        }
+
+        var result: [String: Int] = [:]
+        for (subject, weekMap) in countsBySubjectAndWeek {
+            let counts = weekMap.values.sorted()
+            guard !counts.isEmpty else { continue }
+            result[subject] = counts[counts.count / 2]
+        }
+        return result
+    }
+
+    private static func isNonGradedActivity(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.contains("разг") ||
+            lower.contains("важн") ||
+            lower.contains("горизонт") ||
+            lower.contains("профориент") ||
+            lower.contains("классн")
+    }
 
     @MainActor
     private static func makeHomeworkItem(

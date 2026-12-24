@@ -196,7 +196,7 @@ struct HomeworkTabView: View {
                         .padding(.horizontal, 16)
                     }
                 }
-                .padding(.bottom, 24)
+                .padding(.bottom, 100)
             }
             .background(Color.clear)
             .navigationTitle("Домашка")

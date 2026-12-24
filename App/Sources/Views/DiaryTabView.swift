@@ -71,7 +71,7 @@ struct DiaryTabView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 24)
+                .padding(.bottom, 100)
             }
             .background(Color.clear)
             .navigationTitle(dayTitle(selectedDate))
@@ -87,7 +87,7 @@ struct DiaryTabView: View {
                                 Image(uiImage: img)
                                     .resizable()
                                     .scaledToFill()
-                                    .frame(width: 40, height: 40)
+                                    .frame(width: 34, height: 34)
                                     .clipShape(Circle())
                                     .overlay(
                                         Circle()
@@ -97,7 +97,7 @@ struct DiaryTabView: View {
                                 ZStack {
                             Circle()
                                 .fill(Color.accentColor.opacity(0.16))
-                                .frame(width: 40, height: 40)
+                                .frame(width: 34, height: 34)
                             Text(userInitial)
                                 .font(.system(.headline, design: .rounded, weight: .bold))
                                 .foregroundStyle(Color.accentColor)
@@ -527,7 +527,8 @@ private struct LessonRowCard: View {
         // Снежинки перекрывают именно прошедшие уроки
         .overlay {
             if isFinished && isNewYearMode {
-                SnowfallOverlayView(density: 12, seedOffset: snowSeed)
+                SnowfallOverlayView(density: 4, seedOffset: snowSeed)
+    .opacity(0.6)
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
         }

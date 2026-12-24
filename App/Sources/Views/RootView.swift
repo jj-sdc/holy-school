@@ -30,8 +30,8 @@ struct RootView: View {
                 .ignoresSafeArea()
 
             if store.newYearModeEnabled {
-                SnowfallOverlayView(density: 34)
-                    .ignoresSafeArea()
+                SnowfallOverlayView(density: 28)
+                    .ignoresSafeArea(edges: .bottom)
             }
 
             if viewModel.isAuthenticated {
@@ -72,7 +72,7 @@ struct RootView: View {
                 LoginLandingView(viewModel: viewModel)
             }
 
-            if showWelcomeSplash {
+            if showWelcomeSplash && !viewModel.isLocked {
                 WelcomeGreetingOverlay(
                     firstName: LocalUserStore.firstName(from: viewModel.snapshot?.student.fullName),
                     hasRecentTwo: DiaryAnalyticsEngine.hasRecentTwo(in: viewModel.snapshot),
@@ -99,28 +99,32 @@ struct RootView: View {
         .onAppear {
             triggerWelcomeIfReady()
         }
+            .environment(\.locale, Locale(identifier: "ru_RU"))
         .task {
             await viewModel.bootstrap()
-            triggerWelcomeIfReady()
         }
         .onChange(of: viewModel.isLocked) { _, locked in
             if !locked {
-                triggerWelcomeIfReady()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    triggerWelcomeIfReady()
+                }
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .background {
                 wasInBackground = true
                 welcomePending = true
+                showWelcomeSplash = false
+                viewModel.lockImmediatelyIfNeeded()
             } else if newPhase == .active && wasInBackground {
                 wasInBackground = false
-                Task {
-                    await viewModel.handleReturnFromBackground()
+                if viewModel.isLocked {
+                    Task { await viewModel.handleReturnFromBackground() }
+                } else {
                     triggerWelcomeIfReady()
                 }
             }
         }
-    }
 
     private func triggerWelcomeIfReady() {
         guard viewModel.isAuthenticated, !viewModel.isLocked, welcomePending else { return }
