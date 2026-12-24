@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     @ObservedObject var viewModel: AppViewModel
@@ -30,32 +31,33 @@ struct RootView: View {
             }
 
             if viewModel.isAuthenticated {
-                TabView(selection: $selectedTab) {
+                ZStack {
                     DiaryTabView(
                         viewModel: viewModel,
                         store: store,
                         onAvatarTap: {
-                            withAnimation(.snappy) {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
                                 selectedTab = 3
                             }
                         }
                     )
-                    .tag(0)
+                    .tabPageStyle(isActive: selectedTab == 0, delta: 0 - selectedTab)
 
                     HomeworkTabView(viewModel: viewModel, store: store)
-                        .tag(1)
+                        .tabPageStyle(isActive: selectedTab == 1, delta: 1 - selectedTab)
 
                     GradesTabView(viewModel: viewModel, store: store)
-                        .tag(2)
+                        .tabPageStyle(isActive: selectedTab == 2, delta: 2 - selectedTab)
 
                     MoreTabView(
                         viewModel: viewModel,
                         store: store,
                         showTOTPSetup: $showTOTPSetup
                     )
-                    .tag(3)
+                    .tabPageStyle(isActive: selectedTab == 3, delta: 3 - selectedTab)
                 }
-                .tabViewStyle(.page(indexDisplayMode: .never))
+                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: selectedTab)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea(.container, edges: .bottom)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     FloatingTabBar(
@@ -137,6 +139,7 @@ struct RootView: View {
             }
         }
     }
+
     private func recomputeBadge() {
         cachedHomeworkBadge = DiaryAnalyticsEngine.allHomeworks(in: viewModel.snapshot, store: store)
             .filter { !$0.isCompleted && !$0.isOverdue }
@@ -163,6 +166,18 @@ struct RootView: View {
         withAnimation(.easeOut(duration: 0.28)) {
             showWelcomeSplash = false
         }
+    }
+}
+
+private extension View {
+    func tabPageStyle(isActive: Bool, delta: Int) -> some View {
+        self
+            .opacity(isActive ? 1 : 0)
+            .scaleEffect(isActive ? 1.0 : 0.97)
+            .offset(x: isActive ? 0 : (delta < 0 ? -24 : 24))
+            .allowsHitTesting(isActive)
+            .accessibilityHidden(!isActive)
+            .zIndex(isActive ? 1 : 0)
     }
 }
 

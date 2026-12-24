@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private enum GradesSectionMode: String, CaseIterable, Identifiable {
     case grades = "Оценки"
@@ -37,30 +38,49 @@ struct GradesTabView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    Picker("Раздел", selection: $mode) {
-                        ForEach(GradesSectionMode.allCases) { item in
-                            Text(item.rawValue).tag(item)
+            VStack(spacing: 10) {
+                Picker("Раздел", selection: Binding(
+                    get: { mode },
+                    set: { newMode in
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
+                            mode = newMode
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-
-                    if mode == .grades {
-                        gradesContent
-                    } else {
-                        radarContent
+                )) {
+                    ForEach(GradesSectionMode.allCases) { item in
+                        Text(item.rawValue).tag(item)
                     }
                 }
-                .padding(.bottom, 100)
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+
+                TabView(selection: $mode) {
+                    ScrollView {
+                        gradesContent
+                            .padding(.top, 4)
+                            .padding(.bottom, 100)
+                    }
+                    .refreshable {
+                        await viewModel.refreshData()
+                    }
+                    .tag(GradesSectionMode.grades)
+
+                    ScrollView {
+                        radarContent
+                            .padding(.top, 4)
+                            .padding(.bottom, 100)
+                    }
+                    .refreshable {
+                        await viewModel.refreshData()
+                    }
+                    .tag(GradesSectionMode.radar)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .animation(.spring(response: 0.34, dampingFraction: 0.85), value: mode)
             }
             .background(Color.clear)
             .navigationTitle(mode == .grades ? "Оценки" : "Радар")
-            .refreshable {
-                await viewModel.refreshData()
-            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -89,15 +109,14 @@ struct GradesTabView: View {
                 recomputeRadar()
             }
             .onChange(of: mode) { _, newMode in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 if newMode == .radar {
                     recomputeRadar()
                 }
             }
             .onReceive(store.objectWillChange) { _ in
                 Task { @MainActor in
-                    if mode == .radar {
-                        recomputeRadar()
-                    }
+                    recomputeRadar()
                 }
             }
             .sheet(item: $selectedSubject) { summary in
@@ -117,9 +136,7 @@ struct GradesTabView: View {
             didPickInitialPeriod = true
         }
         recomputeSummaries()
-        if mode == .radar {
-            recomputeRadar()
-        }
+        recomputeRadar()
     }
 
     private func recomputeSummaries() {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private enum HomeworkFilter: String, CaseIterable, Identifiable {
     case active = "Актуальные"
@@ -38,12 +39,12 @@ struct HomeworkTabView: View {
         }
     }
 
-    private var filteredItems: [HomeworkItem] {
+    private func filteredItems(for mode: HomeworkFilter) -> [HomeworkItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         return cachedAllItems.filter { item in
             let matchesFilter: Bool
-            switch filter {
+            switch mode {
             case .active:
                 matchesFilter = !item.isCompleted && !item.isOverdue
             case .overdue:
@@ -61,10 +62,10 @@ struct HomeworkTabView: View {
         }
     }
 
-    private var groupedItems: [HomeworkDayGroup] {
+    private func groupedItems(for mode: HomeworkFilter) -> [HomeworkDayGroup] {
         var byDay: [String: (Date?, [HomeworkItem])] = [:]
 
-        for item in filteredItems {
+        for item in filteredItems(for: mode) {
             let key = item.dueDayKey.isEmpty ? "no_date" : item.dueDayKey
             var entry = byDay[key] ?? (item.dueDate, [])
             entry.1.append(item)
@@ -74,14 +75,14 @@ struct HomeworkTabView: View {
         let sortedDays = byDay.sorted { lhs, rhs in
             let lDate = lhs.value.0 ?? .distantFuture
             let rDate = rhs.value.0 ?? .distantFuture
-            return (filter == .overdue || filter == .completed) ? (lDate > rDate) : (lDate < rDate)
+            return (mode == .overdue || mode == .completed) ? (lDate > rDate) : (lDate < rDate)
         }
 
         return sortedDays.map { key, pair in
             HomeworkDayGroup(
                 id: key,
                 title: sectionTitle(for: pair.0, fallbackKey: key),
-                isOverdueGroup: filter == .overdue,
+                isOverdueGroup: mode == .overdue,
                 items: pair.1
             )
         }
@@ -89,39 +90,38 @@ struct HomeworkTabView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    // Встроенный поиск без фризов системного SearchController при свайпе вкладок
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        TextField("Поиск по предмету или тексту", text: $searchText)
-                            .font(.subheadline)
-                            .autocorrectionDisabled()
-                        if !searchText.isEmpty {
-                            Button {
-                                searchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
+            VStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    TextField("Поиск по предмету или тексту", text: $searchText)
+                        .font(.subheadline)
+                        .autocorrectionDisabled()
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
                         }
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color(.secondarySystemGroupedBackground))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                    )
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(.secondarySystemGroupedBackground))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
 
+                ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(HomeworkFilter.allCases) { mode in
@@ -131,103 +131,34 @@ struct HomeworkTabView: View {
                                     isSelected: filter == mode,
                                     isWarning: mode == .overdue
                                 ) {
-                                    withAnimation(.snappy) {
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
                                         filter = mode
                                     }
                                 }
+                                .id(mode)
                             }
                         }
                         .padding(.horizontal, 16)
                     }
-
-                    if groupedItems.isEmpty {
-                        VStack(spacing: 10) {
-                            Image(systemName: emptyIcon)
-                                .font(.system(size: 38))
-                                .foregroundStyle(emptyColor)
-                            Text(emptyTitle)
-                                .font(.system(.headline, design: .rounded, weight: .bold))
-                            Text(emptySubtitle)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
+                    .onChange(of: filter) { _, newFilter in
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.snappy) {
+                            proxy.scrollTo(newFilter, anchor: .center)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 56)
-                        .padding(.horizontal, 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .fill(Color(.secondarySystemGroupedBackground))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                        )
-                        .padding(.horizontal, 16)
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: 24) {
-                            ForEach(groupedItems) { group in
-                                VStack(alignment: .leading, spacing: 10) {
-                                    HStack(spacing: 6) {
-                                        if group.isOverdueGroup {
-                                            Image(systemName: "clock.badge.exclamationmark.fill")
-                                                .font(.caption.weight(.bold))
-                                                .foregroundStyle(.red)
-                                        }
-                                        Text(group.title)
-                                            .font(.system(.subheadline, design: .rounded, weight: .bold))
-                                            .foregroundStyle(group.isOverdueGroup ? Color.red : Color.secondary)
-
-                                        Spacer()
-
-                                        Text("\(group.items.count)")
-                                            .font(.caption2.weight(.bold))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(Color(.tertiarySystemFill), in: Capsule())
-                                    }
-                                    .padding(.horizontal, 4)
-
-                                    VStack(spacing: 10) {
-                                        ForEach(group.items) { item in
-                                            HomeworkCardView(
-                                                item: item,
-                                                isCopied: copiedId == item.id,
-                                                onToggle: {
-                                                    store.toggleHomework(
-                                                        id: item.id,
-                                                        serverCompleted: item.serverCompleted
-                                                    )
-                                                },
-                                                onCopyAI: {
-                                                    store.copyHomeworkForAI(
-                                                        subject: item.subjectTitle,
-                                                        homeworkText: item.cleanDescription
-                                                    )
-                                                    copiedId = item.id
-                                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-                                                        if copiedId == item.id {
-                                                            copiedId = nil
-                                                        }
-                                                    }
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 16)
                     }
                 }
-                .padding(.bottom, 100)
+
+                TabView(selection: $filter) {
+                    ForEach(HomeworkFilter.allCases) { mode in
+                        homeworkPage(for: mode)
+                            .tag(mode)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .animation(.spring(response: 0.34, dampingFraction: 0.85), value: filter)
             }
             .background(Color.clear)
             .navigationTitle("Домашка")
-            .refreshable {
-                await viewModel.refreshData()
-            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -257,29 +188,124 @@ struct HomeworkTabView: View {
         }
     }
 
+    @ViewBuilder
+    private func homeworkPage(for mode: HomeworkFilter) -> some View {
+        let groups = groupedItems(for: mode)
+
+        ScrollView {
+            VStack(spacing: 14) {
+                if groups.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: emptyIcon(for: mode))
+                            .font(.system(size: 38))
+                            .foregroundStyle(emptyColor(for: mode))
+                        Text(emptyTitle(for: mode))
+                            .font(.system(.headline, design: .rounded, weight: .bold))
+                        Text(emptySubtitle(for: mode))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 56)
+                    .padding(.horizontal, 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                    )
+                    .padding(.horizontal, 16)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 24) {
+                        ForEach(groups) { group in
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 6) {
+                                    if group.isOverdueGroup {
+                                        Image(systemName: "clock.badge.exclamationmark.fill")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(.red)
+                                    }
+                                    Text(group.title)
+                                        .font(.system(.subheadline, design: .rounded, weight: .bold))
+                                        .foregroundStyle(group.isOverdueGroup ? Color.red : Color.secondary)
+
+                                    Spacer()
+
+                                    Text("\(group.items.count)")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Color(.tertiarySystemFill), in: Capsule())
+                                }
+                                .padding(.horizontal, 4)
+
+                                VStack(spacing: 10) {
+                                    ForEach(group.items) { item in
+                                        HomeworkCardView(
+                                            item: item,
+                                            isCopied: copiedId == item.id,
+                                            onToggle: {
+                                                store.toggleHomework(
+                                                    id: item.id,
+                                                    serverCompleted: item.serverCompleted
+                                                )
+                                            },
+                                            onCopyAI: {
+                                                store.copyHomeworkForAI(
+                                                    subject: item.subjectTitle,
+                                                    homeworkText: item.cleanDescription
+                                                )
+                                                copiedId = item.id
+                                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                                    if copiedId == item.id {
+                                                        copiedId = nil
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+            .padding(.top, 4)
+            .padding(.bottom, 100)
+        }
+        .refreshable {
+            await viewModel.refreshData()
+        }
+    }
+
     private func recomputeHomeworks() {
         cachedAllItems = DiaryAnalyticsEngine.allHomeworks(in: viewModel.snapshot, store: store)
     }
 
-    private var emptyIcon: String {
+    private func emptyIcon(for mode: HomeworkFilter) -> String {
         if !searchText.isEmpty { return "magnifyingglass" }
-        switch filter {
+        switch mode {
         case .active, .overdue: return "checkmark.circle.fill"
         case .all, .completed: return "tray"
         }
     }
 
-    private var emptyColor: Color {
+    private func emptyColor(for mode: HomeworkFilter) -> Color {
         if !searchText.isEmpty { return .secondary }
-        switch filter {
+        switch mode {
         case .active, .overdue: return .green
         case .all, .completed: return .secondary
         }
     }
 
-    private var emptyTitle: String {
+    private func emptyTitle(for mode: HomeworkFilter) -> String {
         if !searchText.isEmpty { return "Ничего не найдено" }
-        switch filter {
+        switch mode {
         case .active: return "На ближайшие дни чисто"
         case .overdue: return "Просроченных нет"
         case .all: return "Заданий пока нет"
@@ -287,9 +313,9 @@ struct HomeworkTabView: View {
         }
     }
 
-    private var emptySubtitle: String {
+    private func emptySubtitle(for mode: HomeworkFilter) -> String {
         if !searchText.isEmpty { return "Попробуй другой запрос." }
-        switch filter {
+        switch mode {
         case .active: return "Актуальных невыполненных заданий нет."
         case .overdue: return "Все старые хвосты закрыты."
         case .all: return "Потяни вниз, чтобы обновить дневник."

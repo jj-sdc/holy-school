@@ -1,816 +1,768 @@
-import Foundation
 import SwiftUI
+import UIKit
 
-// MARK: - Enriched Models
+struct DiaryTabView: View {
+    @ObservedObject var viewModel: AppViewModel
+    @ObservedObject var store: LocalUserStore
+    @ObservedObject private var notifications = NotificationManager.shared
+    var onAvatarTap: () -> Void = {}
 
-struct HomeworkItem: Identifiable, Hashable, Sendable {
-    let homework: HomeworkDTO
-    let dueDate: Date?
-    let dueDayKey: String
-    let serverCompleted: Bool
-    let isCompleted: Bool
-    let isOverdue: Bool
+    @State private var selectedDate: Date = MySchoolDateHelper.startOfDay(Date())
+    @State private var selectedLesson: ScheduleLessonItem?
+    @State private var cachedLessons: [ScheduleLessonItem] = []
+    @State private var cachedLessonDayKeys: Set<String> = []
+    @State private var slideDirection: Int = 1
+    @State private var dragOffset: CGFloat = 0
+    @State private var isHorizontalDragging = false
 
-    var id: String { homework.stableId }
+    private var calendar: Calendar { MySchoolDateHelper.calendar }
 
-    var subjectTitle: String {
-        let name = homework.subjectName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "Предмет" : name
-    }
-
-    var cleanDescription: String {
-        let text = homework.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return text.isEmpty ? "Без описания" : text
-    }
-
-    var materials: [HomeworkMaterialDTO] {
-        homework.materials ?? []
-    }
-}
-
-struct ScheduleLessonItem: Identifiable, Hashable, Sendable {
-    let lesson: LessonDTO
-    let lessonNumber: Int
-    let startDate: Date?
-    let endDate: Date?
-    let resolvedRoom: String?
-    let marks: [MarkDTO]
-    let homeworks: [HomeworkItem]
-    let hasLocalNote: Bool
-    let localPhotoCount: Int
-
-    var id: String { lesson.stableId }
-
-    var subjectTitle: String {
-        let name = lesson.subjectName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "Урок" : name
-    }
-
-    var timeRangeText: String {
-        guard let startDate, let endDate else {
-            if let startDate {
-                return MySchoolDateHelper.timeString(for: startDate)
-            }
-            return "—"
+    private var weekDates: [Date] {
+        let startOfSelected = calendar.startOfDay(for: selectedDate)
+        let weekday = calendar.component(.weekday, from: startOfSelected)
+        let offsetToMonday = (weekday == 1) ? -6 : (2 - weekday)
+        guard let monday = calendar.date(byAdding: .day, value: offsetToMonday, to: startOfSelected) else {
+            return []
         }
-        return "\(MySchoolDateHelper.timeString(for: startDate)) – \(MySchoolDateHelper.timeString(for: endDate))"
+        return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: monday) }
     }
 
-    var startTimeText: String {
-        startDate.map { MySchoolDateHelper.timeString(for: $0) } ?? "--:--"
+    private var isTodaySelected: Bool {
+        calendar.isDateInToday(selectedDate)
     }
 
-    var endTimeText: String {
-        endDate.map { MySchoolDateHelper.timeString(for: $0) } ?? "--:--"
-    }
-}
-
-// MARK: - Live Bell Timer State
-
-enum LessonTimerState: Equatable, Sendable {
-    case inLesson(lesson: ScheduleLessonItem, endsAt: Date, progress: Double, remainingSeconds: Int)
-    case inBreak(nextLesson: ScheduleLessonItem, startsAt: Date, remainingSeconds: Int)
-    case beforeSchool(firstLesson: ScheduleLessonItem, startsAt: Date, remainingSeconds: Int)
-    case afterSchool(completedCount: Int)
-    case noLessonsToday
-
-    var remainingFormatted: String {
-        let seconds: Int
-        switch self {
-        case .inLesson(_, _, _, let rem),
-             .inBreak(_, _, let rem),
-             .beforeSchool(_, _, let rem):
-            seconds = max(0, rem)
-        default:
-            return ""
-        }
-        let h = seconds / 3600
-        let m = (seconds % 3600) / 60
-        let s = seconds % 60
-        if h > 0 {
-            return String(format: "%dч %02dм", h, m)
-        }
-        return String(format: "%02d:%02d", m, s)
-    }
-}
-
-// MARK: - Grades & Calculator Models
-
-struct SimulatedMark: Identifiable, Hashable, Sendable {
-    let id: UUID
-    let value: Int
-    let weight: Double
-
-    init(id: UUID = UUID(), value: Int, weight: Double = 1.0) {
-        self.id = id
-        self.value = value
-        self.weight = weight
-    }
-}
-
-struct GradeGoalAdvice: Hashable, Sendable {
-    let targetGrade: Int
-    let targetThreshold: Double
-    let neededFives: Int?
-    let neededFours: Int?
-}
-
-struct SubjectGradeSummary: Identifiable, Hashable, Sendable {
-    let id: String
-    let subjectName: String
-    let marks: [MarkDTO]
-    let weightedAverage: Double?
-    let periodFact: String?
-    let periodPlan: String?
-    let skipsCount: Int
-    let lessonsPerWeek: Int?
-    let missingMarksForAttestation: Int?
-
-    var markCount: Int { marks.count }
-
-    var latestMarkDate: Date? {
-        marks.compactMap { MySchoolDateHelper.parseDate($0.markDate) }.max()
-    }
-}
-
-// MARK: - Ask Radar Models
-
-enum AskRiskLevel: Int, Comparable, Sendable {
-    case low = 0
-    case medium = 1
-    case high = 2
-
-    static func < (lhs: AskRiskLevel, rhs: AskRiskLevel) -> Bool {
-        lhs.rawValue < rhs.rawValue
+    private var userInitial: String {
+        let name = LocalUserStore.firstName(from: viewModel.snapshot?.student.fullName)
+        return String(name.prefix(1)).uppercased()
     }
 
-    var title: String {
-        switch self {
-        case .high: return "Высокий"
-        case .medium: return "Средний"
-        case .low: return "Низкий"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .high: return .red
-        case .medium: return .orange
-        case .low: return .green
-        }
-    }
-}
-
-struct AskRadarItem: Identifiable, Hashable, Sendable {
-    let id: String
-    let lessonNumber: Int
-    let timeText: String
-    let room: String?
-    let subjectName: String
-    let score: Int
-    let level: AskRiskLevel
-    let markCount: Int
-    let daysSinceLastMark: Int?
-    let average: Double?
-    let reasons: [String]
-}
-
-// MARK: - Analytics Engine
-
-enum DiaryAnalyticsEngine {
-
-    // MARK: - Schedule Building
-
-    @MainActor
-    static func lessons(
-        for date: Date,
-        in snapshot: DiarySnapshot?,
-        store: LocalUserStore
-    ) -> [ScheduleLessonItem] {
-        guard let snapshot else { return [] }
-
-        let targetDayKey = MySchoolDateHelper.dayKey(for: date)
-        let statusMap = homeworkStatusMap(from: snapshot.homeworkStatuses)
-        let bellSlots = store.activeBellPreset.slots.sorted { $0.number < $1.number }
-
-        var seenIds = Set<String>()
-        let dayLessons = snapshot.lessons
-            .filter { lesson in
-                guard let parsed = MySchoolDateHelper.parseDate(lesson.startDatetime) else { return false }
-                guard MySchoolDateHelper.dayKey(for: parsed) == targetDayKey else { return false }
-                let name = (lesson.subjectName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if name == "математика" { return false }
-                return seenIds.insert(lesson.stableId).inserted
-            }
-            .sorted { lhs, rhs in
-                let lDate = MySchoolDateHelper.parseDateTime(lhs.startDatetime) ?? .distantFuture
-                let rDate = MySchoolDateHelper.parseDateTime(rhs.startDatetime) ?? .distantFuture
-                if lDate != rDate { return lDate < rDate }
-                return (lhs.subjectName ?? "") < (rhs.subjectName ?? "")
-            }
-
-        let dayMarks = snapshot.marks.filter { mark in
-            guard let parsed = MySchoolDateHelper.parseDate(mark.markDate) else { return false }
-            return MySchoolDateHelper.dayKey(for: parsed) == targetDayKey
-        }
-
-        let dayHomeworks = snapshot.homeworks.filter { hw in
-            guard let parsed = MySchoolDateHelper.parseDate(hw.planReadyDate) else { return false }
-            return MySchoolDateHelper.dayKey(for: parsed) == targetDayKey
-        }
-
-        return dayLessons.enumerated().map { index, lesson in
-            let apiStart = MySchoolDateHelper.parseDateTime(lesson.startDatetime)
-            let apiEnd = MySchoolDateHelper.parseDateTime(lesson.endDatetime)
-
-            let matchedSlot = matchBellSlot(for: apiStart, fallbackIndex: index, slots: bellSlots)
-            let lessonNumber = matchedSlot?.number ?? (index + 1)
-
-            let resolvedStart: Date?
-            let resolvedEnd: Date?
-
-            if store.useBellPresetForTimer, let slot = matchedSlot {
-                resolvedStart = slot.startDate(on: date) ?? apiStart
-                resolvedEnd = slot.endDate(on: date) ?? apiEnd
-            } else {
-                resolvedStart = apiStart ?? matchedSlot?.startDate(on: date)
-                resolvedEnd = apiEnd ?? matchedSlot?.endDate(on: date)
-            }
-
-            let resolvedRoom = store.resolveRoom(
-                subject: lesson.subjectName,
-                date: date,
-                apiRoom: lesson.room
-            )
-
-            let lessonMarks = dayMarks.filter { mark in
-                if let mLessonId = mark.lessonId, !mLessonId.isEmpty,
-                   (mLessonId == lesson.lessonId || mLessonId == lesson.id) {
-                    return true
+    private var daySwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 24, coordinateSpace: .local)
+            .onChanged { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if !isHorizontalDragging {
+                    guard abs(dx) > abs(dy) * 1.4, abs(dx) > 16 else { return }
+                    isHorizontalDragging = true
                 }
-                return isSameSubject(mark.subjectName, lesson.subjectName) &&
-                    (mark.lessonId == nil || mark.lessonId?.isEmpty == true)
+                dragOffset = max(-90, min(90, dx * 0.32))
             }
-
-            let matchedHomeworks = dayHomeworks
-                .filter { hw in
-                    if let readyId = hw.readyLessonId, !readyId.isEmpty,
-                       (readyId == lesson.lessonId || readyId == lesson.id) {
-                        return true
+            .onEnded { value in
+                defer {
+                    isHorizontalDragging = false
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                        dragOffset = 0
                     }
-                    return isSameSubject(hw.subjectName, lesson.subjectName)
                 }
-                .map { hw in
-                    makeHomeworkItem(hw, statusMap: statusMap, store: store)
+                guard isHorizontalDragging else { return }
+                let dx = value.translation.width
+                let predicted = value.predictedEndTranslation.width
+                if dx < -55 || predicted < -140 {
+                    shiftDay(by: 1)
+                } else if dx > 55 || predicted > 140 {
+                    shiftDay(by: -1)
+                }
+            }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    WeekStripCard(
+                        selectedDate: selectedDate,
+                        weekDates: weekDates,
+                        lessonDayKeys: cachedLessonDayKeys,
+                        onSelectDate: selectDate,
+                        onShiftWeek: shiftWeek
+                    )
+
+                    if let error = viewModel.errorMessage {
+                        CompactErrorBanner(message: error)
+                    }
+
+                    Group {
+                        if isTodaySelected {
+                            TimelineView(.periodic(from: .now, by: 30.0)) { context in
+                                lessonsList(items: cachedLessons, now: context.date)
+                            }
+                        } else {
+                            lessonsList(items: cachedLessons, now: Date())
+                        }
+                    }
+                    .id(MySchoolDateHelper.dayKey(for: selectedDate))
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: slideDirection >= 0 ? .trailing : .leading)
+                                .combined(with: .opacity),
+                            removal: .move(edge: slideDirection >= 0 ? .leading : .trailing)
+                                .combined(with: .opacity)
+                        )
+                    )
+                    .offset(x: dragOffset)
+                    .opacity(1.0 - min(0.18, abs(dragOffset) / 300.0))
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 100)
+                .contentShape(Rectangle())
+            }
+            .simultaneousGesture(daySwipeGesture)
+            .background(Color.clear)
+            .navigationTitle(dayTitle(selectedDate))
+            .navigationBarTitleDisplayMode(.large)
+            .refreshable {
+                await viewModel.refreshData()
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    HStack(spacing: 10) {
+                        Button(action: onAvatarTap) {
+                            if let img = store.avatarImage {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 34, height: 34)
+                                    .clipShape(Circle())
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                                    )
+                            } else {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.accentColor.opacity(0.16))
+                                        .frame(width: 34, height: 34)
+                                    Text(userInitial)
+                                        .font(.system(.headline, design: .rounded, weight: .bold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        if !isTodaySelected {
+                            Button("Сегодня") {
+                                selectDate(Date())
+                            }
+                            .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await viewModel.refreshData() }
+                    } label: {
+                        if viewModel.isLoading {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(viewModel.isLoading)
+                }
+            }
+            .onAppear {
+                recomputeDayKeys()
+                recomputeSchedule()
+            }
+            .onChange(of: selectedDate) { _, _ in
+                recomputeSchedule()
+            }
+            .onChange(of: viewModel.snapshot?.fetchedAt) { _, _ in
+                recomputeDayKeys()
+                recomputeSchedule()
+            }
+            .onReceive(store.objectWillChange) { _ in
+                Task { @MainActor in
+                    recomputeSchedule()
+                }
+            }
+            .sheet(item: $selectedLesson) { item in
+                LessonDetailSheet(
+                    item: item,
+                    date: selectedDate,
+                    store: store
+                )
+            }
+        }
+    }
+
+    private func selectDate(_ newDate: Date) {
+        let start = calendar.startOfDay(for: newDate)
+        guard start != selectedDate else { return }
+        slideDirection = start > selectedDate ? 1 : -1
+        let nextLessons = DiaryAnalyticsEngine.lessons(for: start, in: viewModel.snapshot, store: store)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            selectedDate = start
+            cachedLessons = nextLessons
+        }
+    }
+
+    private func shiftDay(by delta: Int) {
+        if let next = calendar.date(byAdding: .day, value: delta, to: selectedDate) {
+            selectDate(next)
+        }
+    }
+
+    private func shiftWeek(by delta: Int) {
+        if let next = calendar.date(byAdding: .weekOfYear, value: delta, to: selectedDate) {
+            selectDate(next)
+        }
+    }
+
+    private func recomputeDayKeys() {
+        guard let lessons = viewModel.snapshot?.lessons else {
+            cachedLessonDayKeys = []
+            return
+        }
+        var keys = Set<String>()
+        for lesson in lessons {
+            if let raw = lesson.startDatetime, raw.count >= 10 {
+                keys.insert(String(raw.prefix(10)))
+            }
+        }
+        cachedLessonDayKeys = keys
+    }
+
+    private func recomputeSchedule() {
+        cachedLessons = DiaryAnalyticsEngine.lessons(for: selectedDate, in: viewModel.snapshot, store: store)
+    }
+
+    @ViewBuilder
+    private func lessonsList(items: [ScheduleLessonItem], now: Date) -> some View {
+        if items.isEmpty {
+            EmptyDayCard()
+        } else {
+            let timerState = isTodaySelected ? DiaryAnalyticsEngine.timerState(for: items, now: now) : .noLessonsToday
+
+            LazyVStack(spacing: 10) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    if isTodaySelected {
+                        if case .inBreak(let next, let startsAt, _) = timerState, next.id == item.id {
+                            LiveBreakPill(
+                                title: "Перемена",
+                                targetDate: startsAt,
+                                tint: .green,
+                                icon: "cup.and.saucer.fill"
+                            )
+                        } else if case .beforeSchool(let first, let startsAt, _) = timerState, first.id == item.id {
+                            LiveBreakPill(
+                                title: "До 1-го урока",
+                                targetDate: startsAt,
+                                tint: .orange,
+                                icon: "sunrise.fill"
+                            )
+                        }
+                    }
+
+                    Button {
+                        selectedLesson = item
+                    } label: {
+                        LessonRowCard(
+                            item: item,
+                            thresholds: store.gradeThresholds,
+                            now: now,
+                            isToday: isTodaySelected,
+                            isNewYearMode: store.newYearModeEnabled,
+                            snowSeed: idx + 1,
+                            cloudEvent: notifications.lessonEvent(for: selectedDate, subject: item.subjectTitle)
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
 
-            let noteText = store.note(for: lesson.stableId)
-            let photosCount = store.photoFilenames(for: lesson.stableId).count
-
-            return ScheduleLessonItem(
-                lesson: lesson,
-                lessonNumber: lessonNumber,
-                startDate: resolvedStart,
-                endDate: resolvedEnd,
-                resolvedRoom: resolvedRoom,
-                marks: lessonMarks,
-                homeworks: matchedHomeworks,
-                hasLocalNote: !noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                localPhotoCount: photosCount
-            )
+                if isTodaySelected, case .afterSchool(let count) = timerState {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .foregroundStyle(.green)
+                        Text("Уроки на сегодня всё (\(count))")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                }
+            }
         }
     }
 
-    // MARK: - Homework Feed
+    private static let headerFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "ru_RU")
+        df.dateFormat = "EEE, d MMMM"
+        return df
+    }()
 
-    @MainActor
-    static func allHomeworks(
-        in snapshot: DiarySnapshot?,
-        store: LocalUserStore,
-        now: Date = Date()
-    ) -> [HomeworkItem] {
-        guard let snapshot else { return [] }
-        let statusMap = homeworkStatusMap(from: snapshot.homeworkStatuses)
-
-        return snapshot.homeworks
-            .map { makeHomeworkItem($0, statusMap: statusMap, store: store, now: now) }
-            .sorted { lhs, rhs in
-                let lDate = lhs.dueDate ?? .distantFuture
-                let rDate = rhs.dueDate ?? .distantFuture
-                if lDate != rDate { return lDate < rDate }
-                return lhs.subjectTitle < rhs.subjectTitle
-            }
+    private func dayTitle(_ date: Date) -> String {
+        Self.headerFormatter.string(from: date).capitalized
     }
+}
 
-    // MARK: - Live Timer
+// MARK: - Week Strip Card
 
-    static func timerState(
-        for todayLessons: [ScheduleLessonItem],
-        now: Date = Date()
-    ) -> LessonTimerState {
-        let activeLessons = todayLessons
-            .filter { !$0.lesson.isCancelled && $0.startDate != nil && $0.endDate != nil }
-            .sorted { ($0.startDate ?? .distantFuture) < ($1.startDate ?? .distantFuture) }
+private struct WeekStripCard: View {
+    let selectedDate: Date
+    let weekDates: [Date]
+    let lessonDayKeys: Set<String>
+    let onSelectDate: (Date) -> Void
+    let onShiftWeek: (Int) -> Void
 
-        guard !activeLessons.isEmpty else {
-            return .noLessonsToday
-        }
+    private var calendar: Calendar { MySchoolDateHelper.calendar }
+    private let shortDays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 
-        if let first = activeLessons.first, let firstStart = first.startDate, now < firstStart {
-            let rem = Int(firstStart.timeIntervalSince(now))
-            return .beforeSchool(firstLesson: first, startsAt: firstStart, remainingSeconds: rem)
-        }
-
-        for lesson in activeLessons {
-            guard let start = lesson.startDate, let end = lesson.endDate else { continue }
-            if now >= start && now < end {
-                let total = max(1, end.timeIntervalSince(start))
-                let elapsed = now.timeIntervalSince(start)
-                let progress = min(1.0, max(0.0, elapsed / total))
-                let rem = Int(end.timeIntervalSince(now))
-                return .inLesson(lesson: lesson, endsAt: end, progress: progress, remainingSeconds: rem)
-            }
-        }
-
-        if let next = activeLessons.first(where: { ($0.startDate ?? .distantPast) > now }),
-           let nextStart = next.startDate {
-            let rem = Int(nextStart.timeIntervalSince(now))
-            return .inBreak(nextLesson: next, startsAt: nextStart, remainingSeconds: rem)
-        }
-
-        return .afterSchool(completedCount: activeLessons.count)
-    }
-
-    // MARK: - Today's Bad Marks (for Welcome Greeting)
-
-    static func hasRecentTwo(
-        in snapshot: DiarySnapshot?,
-        now: Date = Date()
-    ) -> Bool {
-        guard let snapshot else { return false }
-        let cal = MySchoolDateHelper.calendar
-
-        return snapshot.marks.contains { mark in
-            guard mark.numericValue == 2,
-                  let mDate = MySchoolDateHelper.parseDate(mark.markDate) else {
-                return false
-            }
-            return cal.isDate(mDate, inSameDayAs: now)
-        }
-    }
-
-    // MARK: - Grades & Calculator
-
-    static func studyPeriods(in snapshot: DiarySnapshot?) -> [StudyPeriodDTO] {
-        (snapshot?.classes.first?.periods ?? [])
-            .filter { $0.periodIsStudy?.value != false }
-            .sorted { lhs, rhs in
-                let lStart = MySchoolDateHelper.parseDate(lhs.periodStartDate) ?? .distantFuture
-                let rStart = MySchoolDateHelper.parseDate(rhs.periodStartDate) ?? .distantFuture
-                return lStart < rStart
-            }
-    }
-
-    static func activePeriod(in snapshot: DiarySnapshot?, at date: Date = Date()) -> StudyPeriodDTO? {
-        let periods = studyPeriods(in: snapshot)
-        let today = MySchoolDateHelper.startOfDay(date)
-
-        for period in periods {
-            if let start = MySchoolDateHelper.parseDate(period.periodStartDate),
-               let end = MySchoolDateHelper.parseDate(period.periodEndDate),
-               today >= start && today <= end {
-                return period
-            }
-        }
-        if let lastStarted = periods.last(where: {
-            guard let start = MySchoolDateHelper.parseDate($0.periodStartDate) else { return false }
-            return start <= today
-        }) {
-            return lastStarted
-        }
-        return periods.first
-    }
-
-    static func weightedAverage(
-        marks: [MarkDTO],
-        extra: [SimulatedMark] = []
-    ) -> Double? {
-        var totalWeighted = 0.0
-        var totalWeight = 0.0
-
-        for mark in marks {
-            guard let value = mark.numericValue, (1...5).contains(value) else { continue }
-            let w = mark.numericWeight
-            totalWeighted += Double(value) * w
-            totalWeight += w
-        }
-
-        for sim in extra {
-            guard (1...5).contains(sim.value), sim.weight > 0 else { continue }
-            totalWeighted += Double(sim.value) * sim.weight
-            totalWeight += sim.weight
-        }
-
-        guard totalWeight > 0 else { return nil }
-        return totalWeighted / totalWeight
-    }
-
-    static func neededMarksCount(
-        currentMarks: [MarkDTO],
-        extra: [SimulatedMark] = [],
-        targetThreshold: Double,
-        markValue: Int,
-        weight: Double = 1.0,
-        maxSearch: Int = 20
-    ) -> Int? {
-        guard Double(markValue) > targetThreshold else { return nil }
-
-        if let current = weightedAverage(marks: currentMarks, extra: extra),
-           current + 0.0001 >= targetThreshold {
-            return 0
-        }
-
-        var sumVal = 0.0
-        var sumW = 0.0
-        for m in currentMarks {
-            guard let v = m.numericValue, (1...5).contains(v) else { continue }
-            sumVal += Double(v) * m.numericWeight
-            sumW += m.numericWeight
-        }
-        for s in extra {
-            guard (1...5).contains(s.value), s.weight > 0 else { continue }
-            sumVal += Double(s.value) * s.weight
-            sumW += s.weight
-        }
-
-        for count in 1...maxSearch {
-            let newAvg = (sumVal + Double(count * markValue) * weight) / (sumW + Double(count) * weight)
-            if newAvg + 0.0001 >= targetThreshold {
-                return count
-            }
-        }
-        return nil
-    }
-
-    static func goalAdvices(
-        marks: [MarkDTO],
-        extra: [SimulatedMark] = [],
-        thresholds: GradeThresholds
-    ) -> [GradeGoalAdvice] {
-        let targets: [(Int, Double)] = [
-            (5, thresholds.five),
-            (4, thresholds.four),
-            (3, thresholds.three)
-        ]
-
-        return targets.compactMap { grade, threshold in
-            if let current = weightedAverage(marks: marks, extra: extra), current + 0.0001 >= threshold {
-                return nil
-            }
-            let fives = neededMarksCount(
-                currentMarks: marks,
-                extra: extra,
-                targetThreshold: threshold,
-                markValue: 5
-            )
-            let fours = grade < 5 ? neededMarksCount(
-                currentMarks: marks,
-                extra: extra,
-                targetThreshold: threshold,
-                markValue: 4
-            ) : nil
-
-            guard fives != nil || fours != nil else { return nil }
-            return GradeGoalAdvice(
-                targetGrade: grade,
-                targetThreshold: threshold,
-                neededFives: fives,
-                neededFours: fours
-            )
-        }
-    }
-
-    static func subjectSummaries(
-        in snapshot: DiarySnapshot?,
-        period: StudyPeriodDTO? = nil,
-        now: Date = Date()
-    ) -> [SubjectGradeSummary] {
-        guard let snapshot else { return [] }
-
-        let pStart = period.flatMap { MySchoolDateHelper.parseDate($0.periodStartDate) }
-        let pEnd = period.flatMap { MySchoolDateHelper.parseDate($0.periodEndDate) }
-        let targetPeriodId = period?.periodId
-        let todayStart = MySchoolDateHelper.startOfDay(now)
-        let isPeriodStarted = pStart.map { $0 <= todayStart } ?? true
-
-        let filteredMarks = snapshot.marks.filter { mark in
-            guard period != nil else { return true }
-
-            if let start = pStart, let end = pEnd,
-               let markDate = MySchoolDateHelper.parseDate(mark.markDate) {
-                return markDate >= start && markDate <= end
+    var body: some View {
+        HStack(spacing: 2) {
+            Button {
+                onShiftWeek(-1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 48)
             }
 
-            if let pid = targetPeriodId, !pid.isEmpty,
-               let mPid = mark.periodId, !mPid.isEmpty {
-                return mPid == pid
-            }
+            HStack(spacing: 4) {
+                ForEach(Array(weekDates.enumerated()), id: \.offset) { idx, date in
+                    let isSelected = calendar.isDate(date, inSameDayAs: selectedDate)
+                    let isToday = calendar.isDateInToday(date)
+                    let hasLessons = lessonDayKeys.contains(MySchoolDateHelper.dayKey(for: date))
 
-            return false
-        }
+                    Button {
+                        onSelectDate(date)
+                    } label: {
+                        VStack(spacing: 4) {
+                            Text(shortDays[idx])
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
 
-        var marksBySubject: [String: [MarkDTO]] = [:]
-        for mark in filteredMarks {
-            let subject = cleanSubjectName(mark.subjectName)
-            marksBySubject[subject, default: []].append(mark)
-        }
+                            Text("\(calendar.component(.day, from: date))")
+                                .font(.system(.subheadline, design: .rounded, weight: isSelected || isToday ? .bold : .semibold))
+                                .foregroundStyle(
+                                    isSelected ? Color.white : (isToday ? Color.accentColor : Color.primary)
+                                )
 
-        var skipsBySubject: [String: Int] = [:]
-        for lesson in snapshot.lessons where lesson.isSkipped {
-            if let start = pStart, let end = pEnd,
-               let lDate = MySchoolDateHelper.parseDate(lesson.startDatetime) {
-                guard lDate >= start && lDate <= end else { continue }
-            }
-            let subject = cleanSubjectName(lesson.subjectName)
-            skipsBySubject[subject, default: 0] += 1
-        }
-
-        var periodMarksMap: [String: PeriodMarkDTO] = [:]
-        for wrapper in snapshot.periodMarks {
-            for pm in (wrapper.periods ?? []) {
-                if let pid = targetPeriodId, !pid.isEmpty, pm.periodId != pid { continue }
-                let subject = cleanSubjectName(pm.subjectName)
-                periodMarksMap[subject] = pm
-            }
-        }
-
-        let weeklyFreqs = weeklyLessonFrequencies(in: snapshot)
-
-        var allSubjects = Set(marksBySubject.keys).union(periodMarksMap.keys)
-        if isPeriodStarted {
-            allSubjects.formUnion(weeklyFreqs.keys)
-        }
-
-        return allSubjects.map { subject in
-            let list = (marksBySubject[subject] ?? []).sorted {
-                ($0.markDate ?? "") > ($1.markDate ?? "")
-            }
-            let avg = weightedAverage(marks: list)
-            let pm = periodMarksMap[subject]
-            let fact = pm?.fivepointFact?.value ?? pm?.fact?.value
-            let hasFinalMark = !(fact?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            let freq = weeklyFreqs[subject]
-            let gradedCount = list.filter { $0.numericValue != nil }.count
-
-            // Неаттестация только для предметов 1–2 раза в неделю (1 -> 3 оц., 2 -> 6 оц.)
-            var missingMarks: Int? = nil
-            if period != nil, isPeriodStarted, !hasFinalMark,
-               let freq, (1...2).contains(freq) {
-                let required = freq * 3
-                if gradedCount < required {
-                    missingMarks = required - gradedCount
+                            Circle()
+                                .fill(
+                                    isSelected
+                                    ? Color.white
+                                    : (hasLessons ? Color.accentColor.opacity(0.55) : Color.clear)
+                                )
+                                .frame(width: 4, height: 4)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(isSelected ? Color.accentColor : (isToday ? Color.accentColor.opacity(0.1) : Color.clear))
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
-            return SubjectGradeSummary(
-                id: subject,
-                subjectName: subject,
-                marks: list,
-                weightedAverage: avg,
-                periodFact: fact,
-                periodPlan: pm?.fivepointRecentPlan?.value ?? pm?.recentPlan?.value,
-                skipsCount: skipsBySubject[subject] ?? 0,
-                lessonsPerWeek: freq,
-                missingMarksForAttestation: missingMarks
-            )
+            Button {
+                onShiftWeek(1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 48)
+            }
         }
-        .sorted { $0.subjectName.localizedCaseInsensitiveCompare($1.subjectName) == .orderedAscending }
-    }
-
-    static func overallGPA(from summaries: [SubjectGradeSummary]) -> Double? {
-        let avgs = summaries.compactMap(\.weightedAverage)
-        guard !avgs.isEmpty else { return nil }
-        return avgs.reduce(0, +) / Double(avgs.count)
-    }
-
-    // MARK: - Schedule-based Ask Radar
-
-    @MainActor
-    static func askRadar(
-        for date: Date,
-        in snapshot: DiarySnapshot?,
-        store: LocalUserStore,
-        now: Date = Date()
-    ) -> [AskRadarItem] {
-        guard let snapshot else { return [] }
-
-        let thresholds = store.gradeThresholds
-        let currentPeriod = activePeriod(in: snapshot, at: date) ?? activePeriod(in: snapshot, at: now)
-        let summaries = subjectSummaries(in: snapshot, period: currentPeriod, now: now)
-        let summaryMap = Dictionary(uniqueKeysWithValues: summaries.map { ($0.subjectName.lowercased(), $0) })
-
-        let scheduledLessons = lessons(for: date, in: snapshot, store: store)
-        let cal = MySchoolDateHelper.calendar
-        let refDay = cal.startOfDay(for: date)
-
-        return scheduledLessons.compactMap { item -> AskRadarItem? in
-            guard !item.lesson.isCancelled else { return nil }
-
-            let subject = cleanSubjectName(item.lesson.subjectName)
-            let lower = subject.lowercased()
-            if isNonGradedActivity(subject) || lower.contains("физкульт") || lower.contains("физическ") {
-                return nil
-            }
-
-            let summary = summaryMap[lower]
-            let count = summary?.markCount ?? 0
-            let avg = summary?.weightedAverage
-            let lastDate = summary?.latestMarkDate
-            let daysSince: Int? = lastDate.flatMap {
-                max(0, cal.dateComponents([.day], from: cal.startOfDay(for: $0), to: refDay).day ?? 0)
-            }
-
-            var score = 20
-            var reasons: [String] = []
-
-            if let missing = summary?.missingMarksForAttestation {
-                score += 24
-                reasons.append("Неаттестация (не хватает \(missing))")
-            }
-
-            if count == 0 {
-                score += 40
-                reasons.append("Нет оценок в четверти")
-            } else if count <= 2 {
-                score += 28
-                reasons.append("Мало оценок (\(count))")
-            } else if count == 3 {
-                score += 12
-                reasons.append("Всего 3 оценки")
-            }
-
-            if let days = daysSince {
-                if days >= 14 {
-                    score += 28
-                    reasons.append("Давно без оценок (\(days) дн.)")
-                } else if days >= 7 {
-                    score += 16
-                    reasons.append("Без оценок \(days) дн.")
-                } else if days <= 2 {
-                    score -= 18
-                    reasons.append("Недавно спрашивали")
-                }
-            }
-
-            if let avg {
-                let borders = [thresholds.five, thresholds.four, thresholds.three]
-                if borders.contains(where: { abs(avg - $0) <= 0.12 }) {
-                    score += 15
-                    reasons.append(String(format: "Спорный балл (%.2f)", avg))
-                }
-            }
-
-            if !item.homeworks.isEmpty {
-                score += 8
-                reasons.append("Есть ДЗ на урок")
-            }
-
-            let clamped = min(99, max(5, score))
-            let level: AskRiskLevel
-            if clamped >= 65 {
-                level = .high
-            } else if clamped >= 40 {
-                level = .medium
-            } else {
-                level = .low
-            }
-
-            if reasons.isEmpty {
-                reasons.append("Оценок хватает, шанс низкий")
-            }
-
-            return AskRadarItem(
-                id: item.id,
-                lessonNumber: item.lessonNumber,
-                timeText: item.timeRangeText,
-                room: item.resolvedRoom,
-                subjectName: subject,
-                score: clamped,
-                level: level,
-                markCount: count,
-                daysSinceLastMark: daysSince,
-                average: avg,
-                reasons: reasons
-            )
-        }
-    }
-
-    static func nextDayWithLessons(after date: Date, in snapshot: DiarySnapshot?) -> Date? {
-        guard let snapshot else { return nil }
-        let cal = MySchoolDateHelper.calendar
-        let start = cal.startOfDay(for: date)
-
-        let futureDates = snapshot.lessons
-            .filter { !$0.isCancelled }
-            .compactMap { MySchoolDateHelper.parseDate($0.startDatetime) }
-            .map { cal.startOfDay(for: $0) }
-            .filter { $0 > start }
-
-        return futureDates.min()
-    }
-
-    // MARK: - Helpers
-
-    private static func weeklyLessonFrequencies(in snapshot: DiarySnapshot) -> [String: Int] {
-        let cal = MySchoolDateHelper.calendar
-        var countsBySubjectAndWeek: [String: [String: Int]] = [:]
-
-        for lesson in snapshot.lessons where !lesson.isCancelled {
-            let name = cleanSubjectName(lesson.subjectName)
-            guard !isNonGradedActivity(name) else { continue }
-            guard let date = MySchoolDateHelper.parseDate(lesson.startDatetime) else { continue }
-            let y = cal.component(.yearForWeekOfYear, from: date)
-            let w = cal.component(.weekOfYear, from: date)
-            countsBySubjectAndWeek[name, default: [:]]["\(y)-\(w)", default: 0] += 1
-        }
-
-        var result: [String: Int] = [:]
-        for (subject, weekMap) in countsBySubjectAndWeek {
-            let counts = weekMap.values.sorted()
-            guard !counts.isEmpty else { continue }
-            result[subject] = counts[counts.count / 2]
-        }
-        return result
-    }
-
-    private static func isNonGradedActivity(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        return lower.contains("разг") ||
-            lower.contains("важн") ||
-            lower.contains("горизонт") ||
-            lower.contains("профориент") ||
-            lower.contains("классн")
-    }
-
-    @MainActor
-    private static func makeHomeworkItem(
-        _ hw: HomeworkDTO,
-        statusMap: [String: Bool],
-        store: LocalUserStore,
-        now: Date = Date()
-    ) -> HomeworkItem {
-        let dueDate = MySchoolDateHelper.parseDate(hw.planReadyDate)
-        let dueKey = dueDate.map { MySchoolDateHelper.dayKey(for: $0) } ?? (hw.planReadyDate ?? "")
-        let serverCompleted = statusMap[hw.stableId] ?? (hw.homeworksId.flatMap { statusMap[$0] } ?? false)
-        let completed = store.isHomeworkCompleted(id: hw.stableId, serverCompleted: serverCompleted)
-
-        let todayStart = MySchoolDateHelper.startOfDay(now)
-        let overdue = !completed && (dueDate.map { $0 < todayStart } ?? false)
-
-        return HomeworkItem(
-            homework: hw,
-            dueDate: dueDate,
-            dueDayKey: dueKey,
-            serverCompleted: serverCompleted,
-            isCompleted: completed,
-            isOverdue: overdue
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
         )
     }
+}
 
-    private static func homeworkStatusMap(from statuses: [HomeworkStatusDTO]) -> [String: Bool] {
-        var map: [String: Bool] = [:]
-        for status in statuses {
-            if let id = status.homeworkId, !id.isEmpty {
-                map[id] = status.completed?.value ?? false
+// MARK: - Live Break Pill
+
+private struct LiveBreakPill: View {
+    let title: String
+    let targetDate: Date
+    let tint: Color
+    let icon: String
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            let rem = max(0, Int(targetDate.timeIntervalSince(context.date)))
+            let text = rem >= 3600
+                ? String(format: "%dч %02dм", rem / 3600, (rem % 3600) / 60)
+                : String(format: "%02d:%02d", rem / 60, rem % 60)
+
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tint)
+                Spacer()
+                Text("через \(text)")
+                    .font(.caption.monospacedDigit().weight(.bold))
+                    .foregroundStyle(tint)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(Color(.secondarySystemGroupedBackground)))
+            .overlay(Capsule().fill(tint.opacity(0.12)))
+            .overlay(Capsule().strokeBorder(tint.opacity(0.25), lineWidth: 1))
+            .padding(.vertical, 2)
+        }
+    }
+}
+
+// MARK: - Compact Error Banner
+
+private struct CompactErrorBanner: View {
+    let message: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.orange)
+            Text(message.contains("timed out") ? "Госуслуги не отвечают (проверь Direct в VPN)" : message)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.orange.opacity(0.1))
+        )
+    }
+}
+
+// MARK: - Lesson Row Card
+
+private struct LessonRowCard: View {
+    let item: ScheduleLessonItem
+    let thresholds: GradeThresholds
+    let now: Date
+    let isToday: Bool
+    let isNewYearMode: Bool
+    let snowSeed: Int
+    var cloudEvent: SchoolEventDTO? = nil
+
+    private var isActiveNow: Bool {
+        guard isToday, !item.lesson.isCancelled,
+              let start = item.startDate, let end = item.endDate else {
+            return false
+        }
+        return now >= start && now < end
+    }
+
+    private var isFinished: Bool {
+        guard isToday, let end = item.endDate else { return false }
+        return now >= end
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(spacing: 5) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(badgeBackground)
+                            .frame(width: 30, height: 30)
+
+                        if isFinished && !item.lesson.isCancelled {
+                            Image(systemName: "checkmark")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("\(item.lessonNumber)")
+                                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                                .foregroundStyle(badgeForeground)
+                        }
+                    }
+
+                    VStack(spacing: 1) {
+                        Text(item.startTimeText)
+                            .font(.system(.caption2, design: .rounded, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(isActiveNow ? Color.accentColor : Color.secondary)
+                        Text(item.endTimeText)
+                            .font(.system(.caption2, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .frame(width: 40)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(item.subjectTitle)
+                            .font(.system(.headline, design: .rounded, weight: .bold))
+                            .strikethrough(item.lesson.isCancelled, color: .red)
+                            .foregroundStyle(item.lesson.isCancelled ? Color.secondary : Color.primary)
+                            .lineLimit(1)
+
+                        if let room = item.resolvedRoom {
+                            Text(room)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule()
+                                        .fill(isActiveNow ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill))
+                                )
+                                .foregroundStyle(isActiveNow ? Color.accentColor : Color.secondary)
+                        }
+                    }
+
+                    if let teacher = item.lesson.formattedTeacherName {
+                        Text(teacher)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    if let firstHw = item.homeworks.first {
+                        let allDone = item.homeworks.allSatisfy(\.isCompleted)
+                        HStack(alignment: .top, spacing: 7) {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(allDone ? Color.green.opacity(0.6) : Color.accentColor.opacity(0.5))
+                                .frame(width: 3)
+                                .padding(.vertical, 2)
+
+                            Text(firstHw.cleanDescription)
+                                .font(.caption)
+                                .foregroundStyle(allDone ? Color.secondary : Color.primary.opacity(0.88))
+                                .strikethrough(allDone)
+                                .lineLimit(2)
+                        }
+                        .padding(.top, 3)
+                    }
+
+                    if item.lesson.isCancelled || item.lesson.isDistant?.value == true || item.hasLocalNote || item.localPhotoCount > 0 {
+                        HStack(spacing: 8) {
+                            if item.lesson.isCancelled {
+                                BadgePill(text: "ОТМЕНЁН", color: .red)
+                            }
+                            if item.lesson.isDistant?.value == true {
+                                BadgePill(text: "ДИСТАНТ", color: .purple)
+                            }
+                            if item.hasLocalNote {
+                                Label("Заметка", systemImage: "note.text")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if item.localPhotoCount > 0 {
+                                Label("\(item.localPhotoCount)", systemImage: "photo")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                VStack(alignment: .trailing, spacing: 6) {
+                    if item.lesson.isSkipped {
+                        Text("Н")
+                            .font(.system(.subheadline, design: .rounded, weight: .bold))
+                            .frame(width: 30, height: 30)
+                            .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .foregroundStyle(.orange)
+                    }
+
+                    ForEach(item.marks, id: \.stableId) { mark in
+                        MarkBadgeView(mark: mark, thresholds: thresholds)
+                    }
+                }
+            }
+            if let cloudEvent {
+                let isCancel = cloudEvent.eventType == "lesson_cancel"
+                HStack(spacing: 6) {
+                    Image(systemName: isCancel ? "xmark.octagon.fill" : "arrow.triangle.2.circlepath")
+                        .font(.caption2)
+                    Text(cloudEvent.body?.isEmpty == false ? (cloudEvent.body ?? cloudEvent.title) : cloudEvent.title)
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .foregroundStyle(isCancel ? Color.red : Color.orange)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    (isCancel ? Color.red : Color.orange).opacity(0.1),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+            }
+            if isActiveNow, let start = item.startDate, let end = item.endDate {
+                LiveActiveLessonProgressBar(start: start, end: end)
             }
         }
-        return map
-    }
-
-    private static func matchBellSlot(
-        for startDate: Date?,
-        fallbackIndex: Int,
-        slots: [BellSlot]
-    ) -> BellSlot? {
-        guard !slots.isEmpty else { return nil }
-        if let startDate {
-            let comps = MySchoolDateHelper.calendar.dateComponents([.hour, .minute], from: startDate)
-            let mins = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
-            if let best = slots.min(by: {
-                abs($0.startMinutesFromMidnight - mins) < abs($1.startMinutesFromMidnight - mins)
-            }), abs(best.startMinutesFromMidnight - mins) <= 25 {
-                return best
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(
+                    isActiveNow ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.06),
+                    lineWidth: isActiveNow ? 1.5 : 1
+                )
+        )
+        .opacity(item.lesson.isCancelled ? 0.55 : (isFinished ? 0.48 : 1.0))
+        .overlay {
+            if isFinished && isNewYearMode {
+                SnowfallOverlayView(density: 4, seedOffset: snowSeed)
+                    .opacity(0.6)
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
         }
-        return fallbackIndex < slots.count ? slots[fallbackIndex] : nil
     }
 
-    private static func cleanSubjectName(_ raw: String?) -> String {
-        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "Без названия" : trimmed
+    private var badgeBackground: Color {
+        if item.lesson.isCancelled { return Color.red.opacity(0.14) }
+        if isActiveNow { return Color.accentColor }
+        if isFinished { return Color(.tertiarySystemFill) }
+        return Color.accentColor.opacity(0.12)
     }
 
-    private static func isSameSubject(_ a: String?, _ b: String?) -> Bool {
-        cleanSubjectName(a).lowercased() == cleanSubjectName(b).lowercased()
+    private var badgeForeground: Color {
+        if item.lesson.isCancelled { return .red }
+        if isActiveNow { return .white }
+        return Color.accentColor
+    }
+}
+
+private struct LiveActiveLessonProgressBar: View {
+    let start: Date
+    let end: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            let now = context.date
+            let total = max(1, end.timeIntervalSince(start))
+            let progress = min(1.0, max(0.0, now.timeIntervalSince(start) / total))
+            let elapsedMin = max(0, Int(now.timeIntervalSince(start)) / 60)
+            let rem = max(0, Int(end.timeIntervalSince(now)))
+            let remText = String(format: "%02d:%02d", rem / 60, rem % 60)
+
+            VStack(spacing: 6) {
+                HStack {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                        Text("Идёт · прошло \(elapsedMin) мин")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    Spacer()
+                    Text("осталось \(remText)")
+                        .font(.caption2.monospacedDigit().weight(.bold))
+                        .foregroundStyle(Color.accentColor)
+                }
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.accentColor.opacity(0.16))
+                        Capsule()
+                            .fill(Color.accentColor)
+                            .frame(width: max(8, geo.size.width * progress))
+                    }
+                }
+                .frame(height: 6)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.08))
+            )
+        }
+    }
+}
+
+struct MarkBadgeView: View {
+    let mark: MarkDTO
+    let thresholds: GradeThresholds
+
+    var body: some View {
+        let color = mark.numericValue.map { thresholds.color(for: $0) } ?? .secondary
+        ZStack(alignment: .bottomTrailing) {
+            Text(mark.markValue1?.value ?? "?")
+                .font(.system(.headline, design: .rounded, weight: .bold))
+                .frame(width: 32, height: 32)
+                .background(color.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .foregroundStyle(color)
+
+            if mark.numericWeight > 1.01 {
+                Text("×\(formatWeight(mark.numericWeight))")
+                    .font(.system(size: 8, weight: .bold))
+                    .padding(.horizontal, 3)
+                    .padding(.vertical, 1)
+                    .background(color, in: Capsule())
+                    .foregroundStyle(.white)
+                    .offset(x: 4, y: 4)
+            }
+        }
+    }
+
+    private func formatWeight(_ w: Double) -> String {
+        w.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(w)) : String(format: "%.1f", w)
+    }
+}
+
+private struct BadgePill: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.bold())
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.15), in: Capsule())
+            .foregroundStyle(color)
+    }
+}
+
+private struct EmptyDayCard: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "sun.max.fill")
+                .font(.system(size: 36))
+                .foregroundStyle(.orange.opacity(0.85))
+            Text("Уроков нет")
+                .font(.system(.headline, design: .rounded, weight: .bold))
+            Text("Отдыхай или выбери другой день сверху.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 52)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+        )
     }
 }
