@@ -2,15 +2,49 @@ import SwiftUI
 
 struct RootView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var store: LocalUserStore
     @State private var showTOTPSetup = false
+
+    init(viewModel: AppViewModel, store: LocalUserStore = .shared) {
+        self.viewModel = viewModel
+        self.store = store
+    }
+
+    private var activeHomeworkBadge: Int {
+        DiaryAnalyticsEngine.allHomeworks(in: viewModel.snapshot, store: store)
+            .filter { !$0.isCompleted }
+            .count
+    }
 
     var body: some View {
         ZStack {
             if viewModel.isAuthenticated {
-                Stage1DashboardView(
-                    viewModel: viewModel,
-                    showTOTPSetup: $showTOTPSetup
-                )
+                TabView {
+                    DiaryTabView(viewModel: viewModel, store: store)
+                        .tabItem {
+                            Label("Дневник", systemImage: "calendar")
+                        }
+
+                    HomeworkTabView(viewModel: viewModel, store: store)
+                        .tabItem {
+                            Label("Домашка", systemImage: "checklist")
+                        }
+                        .badge(activeHomeworkBadge > 0 ? activeHomeworkBadge : 0)
+
+                    GradesTabView(viewModel: viewModel, store: store)
+                        .tabItem {
+                            Label("Оценки", systemImage: "chart.bar.fill")
+                        }
+
+                    MoreTabView(
+                        viewModel: viewModel,
+                        store: store,
+                        showTOTPSetup: $showTOTPSetup
+                    )
+                    .tabItem {
+                        Label("Ещё", systemImage: "ellipsis.circle.fill")
+                    }
+                }
             } else {
                 LoginLandingView(viewModel: viewModel)
             }
@@ -85,7 +119,7 @@ private struct LoginLandingView: View {
 private struct WebLoginSheetView: View {
     @ObservedObject var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
-    @State private var webStatus = "Откройся и войди в Госуслуги"
+    @State private var webStatus = "Войди в Госуслуги"
 
     var body: some View {
         NavigationStack {
@@ -119,175 +153,6 @@ private struct WebLoginSheetView: View {
                 }
             }
         }
-    }
-}
-
-// MARK: - Stage 1 Diagnostic Dashboard
-
-private struct Stage1DashboardView: View {
-    @ObservedObject var viewModel: AppViewModel
-    @Binding var showTOTPSetup: Bool
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if let status = viewModel.statusMessage {
-                    Section {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text(status)
-                                .font(.subheadline)
-                        }
-                    }
-                }
-
-                if let error = viewModel.errorMessage {
-                    Section("Статус") {
-                        Text(error)
-                            .font(.subheadline)
-                            .foregroundStyle(.red)
-                    }
-                }
-
-                if let snap = viewModel.snapshot {
-                    Section("Профиль (Этап 1 — тест API)") {
-                        LabeledContent("Ученик", value: snap.student.fullName.isEmpty ? "—" : snap.student.fullName)
-                        if let firstClass = snap.classes.first {
-                            LabeledContent("Класс", value: firstClass.displayClassName)
-                        }
-                        LabeledContent("Учебный год", value: snap.currentYear)
-                        LabeledContent("Обновлено", value: snap.fetchedAt.formatted(date: .abbreviated, time: .shortened))
-                    }
-
-                    Section("Загружено с сервера") {
-                        LabeledContent("Уроков", value: "\(snap.lessons.count)")
-                        LabeledContent("Домашних заданий", value: "\(snap.homeworks.count)")
-                        LabeledContent("Оценок", value: "\(snap.marks.count)")
-                        LabeledContent("Статусов ДЗ", value: "\(snap.homeworkStatuses.count)")
-                    }
-
-                    if !snap.lessons.isEmpty {
-                        Section("Пример уроков (первые 5)") {
-                            ForEach(sortedPreviewLessons(snap.lessons), id: \.stableId) { lesson in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text(lesson.subjectName ?? "Без названия")
-                                            .font(.headline)
-                                        if let teacher = lesson.formattedTeacherName {
-                                            Text(teacher)
-                                                .font(.caption)
-                                                .italic()
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    HStack(spacing: 12) {
-                                        if let start = lesson.startDatetime {
-                                            Text(start)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        if let room = lesson.room, !room.isEmpty {
-                                            Text("каб. \(room)")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        if lesson.isCancelled {
-                                            Text("ОТМЕНЁН")
-                                                .font(.caption2.bold())
-                                                .foregroundStyle(.red)
-                                        }
-                                        if lesson.isSkipped {
-                                            Text("Н")
-                                                .font(.caption2.bold())
-                                                .foregroundStyle(.orange)
-                                        }
-                                    }
-                                }
-                                .padding(.vertical, 2)
-                            }
-                        }
-                    }
-
-                    if !snap.marks.isEmpty {
-                        Section("Последние оценки (первые 5)") {
-                            ForEach(sortedPreviewMarks(snap.marks), id: \.stableId) { mark in
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(mark.subjectName ?? "Предмет")
-                                            .font(.subheadline.weight(.medium))
-                                        Text(mark.workTypeDescription ?? mark.markDate ?? "")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Text(mark.markValue1?.value ?? "?")
-                                        .font(.title3.bold())
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    Section {
-                        Text("Данных пока нет. Потяни вниз для обновления.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Section("Безопасность и сессия") {
-                    Toggle(
-                        BiometricAuthManager.shared.biometryDisplayName + " на вход",
-                        isOn: $viewModel.faceIDEnabled
-                    )
-
-                    Button {
-                        showTOTPSetup = true
-                    } label: {
-                        HStack {
-                            Text("Тихий авто-вход (TOTP)")
-                            Spacer()
-                            Text(viewModel.hasTOTPConfig ? "Включён" : "Настроить")
-                                .foregroundStyle(viewModel.hasTOTPConfig ? .green : .secondary)
-                        }
-                    }
-
-                    Button("Перезайти через WebView") {
-                        viewModel.needsManualLogin = true
-                    }
-
-                    Button("Выйти из аккаунта", role: .destructive) {
-                        Task { await viewModel.logout() }
-                    }
-                }
-            }
-            .navigationTitle("holy diary")
-            .refreshable {
-                await viewModel.refreshData()
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await viewModel.refreshData() }
-                    } label: {
-                        if viewModel.isLoading {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                    }
-                    .disabled(viewModel.isLoading)
-                }
-            }
-        }
-    }
-
-    private func sortedPreviewLessons(_ lessons: [LessonDTO]) -> [LessonDTO] {
-        let sorted = lessons.sorted { ($0.startDatetime ?? "") > ($1.startDatetime ?? "") }
-        return Array(sorted.prefix(5))
-    }
-
-    private func sortedPreviewMarks(_ marks: [MarkDTO]) -> [MarkDTO] {
-        let sorted = marks.sorted { ($0.markDate ?? "") > ($1.markDate ?? "") }
-        return Array(sorted.prefix(5))
     }
 }
 
