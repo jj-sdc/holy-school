@@ -2,25 +2,21 @@ import SwiftUI
 
 @main
 struct HolyDiaryApp: App {
+    @StateObject private var appViewModel = AppViewModel()
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        SessionKeepAliveManager.shared.register()
+    }
+
     var body: some Scene {
         WindowGroup {
-            ContentPlaceholderView()
+            RootView(viewModel: appViewModel)
         }
-    }
-}
-
-private struct ContentPlaceholderView: View {
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "book.closed.fill")
-                .font(.system(size: 56))
-                .foregroundStyle(.tint)
-            Text("holy diary")
-                .font(.largeTitle.bold())
-            Text("Тестовая сборка работает")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background {
+                SessionKeepAliveManager.shared.scheduleNextRefresh()
+            }
         }
-        .padding()
     }
 }
