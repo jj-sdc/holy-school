@@ -145,7 +145,7 @@ final class AppViewModel: ObservableObject {
             }
             statusMessage = nil
         }
-
+    }
     private func handleUnauthorized() async {
         if SilentAutoLoginCoordinator.hasStoredCredentials {
             statusMessage = "Сессия истекла — пробую тихий авто-вход..."

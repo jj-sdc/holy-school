@@ -377,6 +377,18 @@ private struct SectionHeaderLabel: View {
     let icon: String
     let color: Color
 
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(color)
+            Text(title)
+                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
     HStack(spacing: 6) {
                             Text("\(item.lessonNumber)-й урок")
                                 .font(.caption.weight(.bold))
@@ -415,19 +427,3 @@ private struct SectionHeaderLabel: View {
                             }
                             .buttonStyle(.plain)
                         }
-
-private extension View {
-    func detailCard() -> some View {
-        self
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-            )
-    }
-}
