@@ -193,10 +193,14 @@ enum DiaryAnalyticsEngine {
         let statusMap = homeworkStatusMap(from: snapshot.homeworkStatuses)
         let bellSlots = store.activeBellPreset.slots.sorted { $0.number < $1.number }
 
+        var seenIds = Set<String>()
         let dayLessons = snapshot.lessons
             .filter { lesson in
                 guard let parsed = MySchoolDateHelper.parseDate(lesson.startDatetime) else { return false }
-                return MySchoolDateHelper.dayKey(for: parsed) == targetDayKey
+                guard MySchoolDateHelper.dayKey(for: parsed) == targetDayKey else { return false }
+                let name = (lesson.subjectName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if name == "математика" { return false }
+                return seenIds.insert(lesson.stableId).inserted
             }
             .sorted { lhs, rhs in
                 let lDate = MySchoolDateHelper.parseDateTime(lhs.startDatetime) ?? .distantFuture
