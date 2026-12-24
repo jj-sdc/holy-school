@@ -158,14 +158,16 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             // Локальные пуши по новым событиям
             let lastSeenId = UserDefaults.standard.integer(forKey: lastEventIdKey)
             if let maxId = events.map(\.id).max() {
-                if lastSeenId == 0 {
-                    UserDefaults.standard.set(maxId, forKey: lastEventIdKey)
-                } else if maxId > lastSeenId {
-                    let fresh = events.filter { $0.id > lastSeenId }.sorted { $0.id < $1.id }
+                if maxId > lastSeenId {
+                    let fresh = lastSeenId == 0
+                        ? Array(events.prefix(1))
+                        : events.filter { $0.id > lastSeenId }.sorted { $0.id < $1.id }
                     for ev in fresh {
                         notifyIfAllowed(event: ev, store: store)
                     }
                     UserDefaults.standard.set(maxId, forKey: lastEventIdKey)
+                } else if manualCheck, let latest = events.first {
+                    notifyIfAllowed(event: latest, store: store)
                 }
             }
 
@@ -354,6 +356,7 @@ struct NotificationsSettingsView: View {
                 }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Уведомления")
         .navigationBarTitleDisplayMode(.inline)
     }

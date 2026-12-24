@@ -166,8 +166,10 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
     private var password: String = ""
     private var totpSecret: String = ""
 
+    private var didClickEntryLogin = false
     private var didSubmitCredentials = false
     private var didSubmitTOTP = false
+    private var lastDebugStep = "init"
 
     private override init() {
         super.init()
@@ -196,8 +198,10 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
         self.login = savedLogin
         self.password = savedPassword
         self.totpSecret = savedSecret
+        self.didClickEntryLogin = false
         self.didSubmitCredentials = false
         self.didSubmitTOTP = false
+        self.lastDebugStep = "start"
 
         return await withCheckedContinuation { cont in
             self.continuation = cont
@@ -212,15 +216,24 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
 
         let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         wv.navigationDelegate = self
+        wv.alpha = 0.01
+        wv.isUserInteractionEnabled = false
         wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
-        self.webView = wv
 
+        if let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow) {
+            window.addSubview(wv)
+        }
+
+        self.webView = wv
         wv.load(URLRequest(url: GosuslugiCookieHelper.schoolURL))
 
         timeoutTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 25_000_000_000)
-            guard !Task.isCancelled else { return }
-            self?.finish(.failed("Таймаут тихого авто-входа"))
+            try? await Task.sleep(nanoseconds: 35_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.finish(.failed("Таймаут авто-входа (\(self.lastDebugStep))"))
         }
 
         pollTask = Task { [weak self] in
@@ -247,7 +260,10 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
     private func stepAutomation() async {
         guard let webView, continuation != nil else { return }
 
-        // 1. Проверяем, получили ли уже рабочую сессию
+        let currentHost = webView.url?.host?.lowercased() ?? "none"
+        lastDebugStep = currentHost
+
+        // 1. Проверка готовой сессии
         let allCookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
         let relevant = GosuslugiCookieHelper.filterRelevantCookies(allCookies)
         if GosuslugiCookieHelper.hasValidSession(cookies: relevant, currentURL: webView.url) {
@@ -256,11 +272,29 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
             return
         }
 
-        guard let host = webView.url?.host?.lowercased(), host.contains("esia") else {
+        // 2. Если мы на gosuslugi.ru/school и нас ещё не кинуло в ESIA — жмём "Войти"
+        if !currentHost.contains("esia") {
+            if !didClickEntryLogin {
+                let clickEntryJS = """
+                (function() {
+                    const els = Array.from(document.querySelectorAll('a, button'));
+                    const btn = els.find(el => {
+                        const t = (el.innerText || el.textContent || '').trim().toLowerCase();
+                        return t === 'войти' || t === 'войти через госуслуги';
+                    });
+                    if (btn) { btn.click(); return 'CLICKED'; }
+                    return 'NO_BTN';
+                })();
+                """
+                if let res = try? await webView.evaluateJavaScript(clickEntryJS) as? String, res == "CLICKED" {
+                    didClickEntryLogin = true
+                    lastDebugStep = "clicked_entry_login"
+                }
+            }
             return
         }
 
-        // 2. Детектим капчу
+        // 3. Капча
         let captchaJS = """
         (function() {
             const text = (document.body ? document.body.innerText : '').toLowerCase();
@@ -278,7 +312,7 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
             return
         }
 
-        // 3. Подставляем логин и пароль
+        // 4. Логин + пароль
         if !didSubmitCredentials {
             let loginLiteral = Self.jsStringLiteral(login)
             let passLiteral = Self.jsStringLiteral(password)
@@ -289,17 +323,21 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
                 const passInput = document.querySelector('#password, input[name="password"], input[type="password"]');
                 if (!loginInput || !passInput) return 'NO_FORM';
 
-                function setNativeValue(el, val) {
+                function setVal(el, val) {
+                    el.focus();
                     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
                     setter.call(el, val);
                     el.dispatchEvent(new Event('input', { bubbles: true }));
                     el.dispatchEvent(new Event('change', { bubbles: true }));
+                    el.blur();
                 }
 
-                setNativeValue(loginInput, \(loginLiteral));
-                setNativeValue(passInput, \(passLiteral));
+                setVal(loginInput, \(loginLiteral));
+                setVal(passInput, \(passLiteral));
 
-                const btn = document.querySelector('button[type="submit"], button.plain-button, button[data-testid="login-btn"]');
+                const btn = Array.from(document.querySelectorAll('button')).find(b =>
+                    (b.innerText || '').trim().toLowerCase() === 'войти'
+                ) || document.querySelector('button[type="submit"], button[data-testid="login-btn"]');
                 if (btn) {
                     btn.click();
                     return 'SUBMITTED';
@@ -308,14 +346,16 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
             })();
             """
 
-            if let res = try? await webView.evaluateJavaScript(fillCredsJS) as? String,
-               res == "SUBMITTED" {
-                didSubmitCredentials = true
-                return
+            if let res = try? await webView.evaluateJavaScript(fillCredsJS) as? String {
+                lastDebugStep = "creds:\(res)"
+                if res == "SUBMITTED" {
+                    didSubmitCredentials = true
+                    return
+                }
             }
         }
 
-        // 4. Подставляем 6-значный TOTP-код
+        // 5. 6-значный TOTP
         if !didSubmitTOTP {
             guard let totpCode = try? TOTPGenerator.generateCode(secret: totpSecret) else {
                 finish(.failed("Не удалось сгенерировать TOTP-код"))
@@ -325,32 +365,53 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
 
             let fillTotpJS = """
             (function() {
-                function setNativeValue(el, val) {
+                function setVal(el, val) {
+                    el.focus();
                     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
                     setter.call(el, val);
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    try {
+                        el.dispatchEvent(new InputEvent('input', { data: val, inputType: 'insertText', bubbles: true }));
+                    } catch (e) {
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
                     el.dispatchEvent(new Event('change', { bubbles: true }));
                 }
 
                 const code = \(codeLiteral);
+                const visible = Array.from(document.querySelectorAll('input')).filter(i => {
+                    if (i.type === 'hidden' || i.type === 'password' || i.disabled) return false;
+                    const r = i.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                });
 
-                // Вариант A: 6 отдельных полей для цифр
-                const splitInputs = Array.from(document.querySelectorAll('input[maxlength="1"], input.code-input, input[autocomplete="one-time-code"]'));
+                const splitInputs = visible.filter(i =>
+                    i.maxLength === 1 || i.getAttribute('inputmode') === 'numeric' || i.type === 'tel'
+                );
                 if (splitInputs.length === 6) {
-                    for (let i = 0; i < 6; i++) {
-                        setNativeValue(splitInputs[i], code[i]);
-                    }
-                    const btn = document.querySelector('button[type="submit"]');
-                    if (btn) btn.click();
+                    for (let i = 0; i < 6; i++) setVal(splitInputs[i], code[i]);
+                    const btn = Array.from(document.querySelectorAll('button')).find(b => {
+                        const t = (b.innerText || '').trim().toLowerCase();
+                        return t.includes('продолжить') || t.includes('подтвердить') || t === 'войти';
+                    });
+                    if (btn && !btn.disabled) btn.click();
                     return 'TOTP_SUBMITTED';
                 }
 
-                // Вариант B: одно поле для кода
-                const singleInput = document.querySelector('input[autocomplete="one-time-code"], input[name*="totp"], input[name*="code"], input[id*="code"], input[inputmode="numeric"]');
-                if (singleInput && singleInput.type !== 'password') {
-                    setNativeValue(singleInput, code);
-                    const btn = document.querySelector('button[type="submit"], button.plain-button');
-                    if (btn) btn.click();
+                const single = visible.find(i =>
+                    i.autocomplete === 'one-time-code'
+                    || (i.name || '').toLowerCase().includes('code')
+                    || (i.name || '').toLowerCase().includes('totp')
+                    || (i.id || '').toLowerCase().includes('code')
+                    || i.getAttribute('inputmode') === 'numeric'
+                    || i.type === 'tel'
+                );
+                if (single) {
+                    setVal(single, code);
+                    const btn = Array.from(document.querySelectorAll('button')).find(b => {
+                        const t = (b.innerText || '').trim().toLowerCase();
+                        return t.includes('продолжить') || t.includes('подтвердить') || t === 'войти';
+                    }) || document.querySelector('button[type="submit"]');
+                    if (btn && !btn.disabled) btn.click();
                     return 'TOTP_SUBMITTED';
                 }
 
@@ -358,10 +419,28 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
             })();
             """
 
-            if let res = try? await webView.evaluateJavaScript(fillTotpJS) as? String,
-               res == "TOTP_SUBMITTED" {
-                didSubmitTOTP = true
-                return
+            if let res = try? await webView.evaluateJavaScript(fillTotpJS) as? String {
+                lastDebugStep = "totp:\(res)"
+                if res == "TOTP_SUBMITTED" {
+                    didSubmitTOTP = true
+                    return
+                }
+            }
+        } else {
+            // 6. Пропускаем всплывашки после 2FA (типа "Подключить MAX / Позже")
+            let skipJS = """
+            (function() {
+                const els = Array.from(document.querySelectorAll('button, a'));
+                const skip = els.find(el => {
+                    const t = (el.innerText || '').trim().toLowerCase();
+                    return t === 'пропустить' || t === 'позже' || t === 'не сейчас' || t === 'напомнить позже';
+                });
+                if (skip) { skip.click(); return 'SKIPPED'; }
+                return 'NONE';
+            })();
+            """
+            if let res = try? await webView.evaluateJavaScript(skipJS) as? String, res == "SKIPPED" {
+                lastDebugStep = "skipped_popup"
             }
         }
     }
@@ -374,6 +453,7 @@ final class SilentAutoLoginCoordinator: NSObject, WKNavigationDelegate {
 
         webView?.stopLoading()
         webView?.navigationDelegate = nil
+        webView?.removeFromSuperview()
         webView = nil
 
         let cont = continuation

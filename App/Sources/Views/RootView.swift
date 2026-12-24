@@ -126,20 +126,16 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .background {
                 wasInBackground = true
-                welcomePending = true
                 showWelcomeSplash = false
                 viewModel.lockImmediatelyIfNeeded()
             } else if newPhase == .active && wasInBackground {
-                wasInBackground = false 
+                wasInBackground = false
                 Task { await NotificationManager.shared.syncCloudEvents(store: store) }
                 if viewModel.isLocked {
                     Task { await viewModel.handleReturnFromBackground() }
-                } else {
-                    triggerWelcomeIfReady()
                 }
             }
         }
-    }
 
     private func recomputeBadge() {
         cachedHomeworkBadge = DiaryAnalyticsEngine.allHomeworks(in: viewModel.snapshot, store: store)
