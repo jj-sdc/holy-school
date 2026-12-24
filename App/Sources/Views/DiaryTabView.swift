@@ -12,7 +12,6 @@ struct DiaryTabView: View {
     private var weekDates: [Date] {
         let startOfSelected = calendar.startOfDay(for: selectedDate)
         let weekday = calendar.component(.weekday, from: startOfSelected)
-        // Понедельник = 2, Воскресенье = 1
         let offsetToMonday = (weekday == 1) ? -6 : (2 - weekday)
         guard let monday = calendar.date(byAdding: .day, value: offsetToMonday, to: startOfSelected) else {
             return []
@@ -24,69 +23,45 @@ struct DiaryTabView: View {
         DiaryAnalyticsEngine.lessons(for: selectedDate, in: viewModel.snapshot, store: store)
     }
 
-    private var todayLessons: [ScheduleLessonItem] {
-        DiaryAnalyticsEngine.lessons(for: Date(), in: viewModel.snapshot, store: store)
-    }
-
     private var isTodaySelected: Bool {
         calendar.isDateInToday(selectedDate)
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                WeekStripView(
-                    selectedDate: $selectedDate,
-                    weekDates: weekDates,
-                    lessonCountForDate: { date in
-                        DiaryAnalyticsEngine.lessons(for: date, in: viewModel.snapshot, store: store).count
-                    },
-                    onShiftWeek: shiftWeek
-                )
+            ScrollView {
+                VStack(spacing: 16) {
+                    WeekStripCard(
+                        selectedDate: $selectedDate,
+                        weekDates: weekDates,
+                        lessonCountForDate: { date in
+                            DiaryAnalyticsEngine.lessons(for: date, in: viewModel.snapshot, store: store).count
+                        },
+                        onShiftWeek: shiftWeek
+                    )
 
-                Divider()
-
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        if let error = viewModel.errorMessage {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.orange)
-                                Text(error)
-                                    .font(.footnote)
-                                Spacer()
-                            }
-                            .padding(12)
-                            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                        }
-
-                        if isTodaySelected {
-                            LiveLessonTimerCard(todayLessons: todayLessons)
-                        }
-
-                        if dayLessons.isEmpty {
-                            EmptyDayCard(date: selectedDate)
-                        } else {
-                            ForEach(dayLessons) { item in
-                                Button {
-                                    selectedLesson = item
-                                } label: {
-                                    LessonRowCard(item: item, thresholds: store.gradeThresholds)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
+                    if let error = viewModel.errorMessage {
+                        CompactErrorBanner(message: error)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+
+                    if isTodaySelected {
+                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                            lessonsList(now: context.date)
+                        }
+                    } else {
+                        lessonsList(now: Date())
+                    }
                 }
-                .refreshable {
-                    await viewModel.refreshData()
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle(dayTitle(selectedDate))
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
+            .refreshable {
+                await viewModel.refreshData()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if !isTodaySelected {
@@ -95,7 +70,7 @@ struct DiaryTabView: View {
                                 selectedDate = MySchoolDateHelper.startOfDay(Date())
                             }
                         }
-                        .font(.subheadline.weight(.medium))
+                        .font(.subheadline.weight(.semibold))
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -106,6 +81,7 @@ struct DiaryTabView: View {
                             ProgressView()
                         } else {
                             Image(systemName: "arrow.clockwise")
+                                .fontWeight(.semibold)
                         }
                     }
                     .disabled(viewModel.isLoading)
@@ -121,6 +97,63 @@ struct DiaryTabView: View {
         }
     }
 
+    @ViewBuilder
+    private func lessonsList(now: Date) -> some View {
+        let items = dayLessons
+        if items.isEmpty {
+            EmptyDayCard()
+        } else {
+            let timerState = isTodaySelected ? DiaryAnalyticsEngine.timerState(for: items, now: now) : .noLessonsToday
+
+            LazyVStack(spacing: 10) {
+                ForEach(items) { item in
+                    // Плашка перемены / до первого урока — прямо перед нужным уроком
+                    if isTodaySelected {
+                        if case .inBreak(let next, _, _) = timerState, next.id == item.id {
+                            InlineBreakPill(
+                                title: "Перемена",
+                                remaining: timerState.remainingFormatted,
+                                tint: .green,
+                                icon: "cup.and.saucer.fill"
+                            )
+                        } else if case .beforeSchool(let first, _, _) = timerState, first.id == item.id {
+                            InlineBreakPill(
+                                title: "До 1-го урока",
+                                remaining: timerState.remainingFormatted,
+                                tint: .orange,
+                                icon: "sunrise.fill"
+                            )
+                        }
+                    }
+
+                    Button {
+                        selectedLesson = item
+                    } label: {
+                        LessonRowCard(
+                            item: item,
+                            thresholds: store.gradeThresholds,
+                            now: now,
+                            isToday: isTodaySelected
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if isTodaySelected, case .afterSchool(let count) = timerState {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .foregroundStyle(.green)
+                        Text("Уроки на сегодня всё (\(count))")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                }
+            }
+        }
+    }
+
     private func shiftWeek(by delta: Int) {
         if let next = calendar.date(byAdding: .weekOfYear, value: delta, to: selectedDate) {
             withAnimation(.snappy) {
@@ -129,17 +162,21 @@ struct DiaryTabView: View {
         }
     }
 
-    private func dayTitle(_ date: Date) -> String {
+    private static let headerFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "ru_RU")
         df.dateFormat = "EEE, d MMMM"
-        return df.string(from: date).capitalized
+        return df
+    }()
+
+    private func dayTitle(_ date: Date) -> String {
+        Self.headerFormatter.string(from: date).capitalized
     }
 }
 
-// MARK: - Week Strip
+// MARK: - Week Strip Card
 
-private struct WeekStripView: View {
+private struct WeekStripCard: View {
     @Binding var selectedDate: Date
     let weekDates: [Date]
     let lessonCountForDate: (Date) -> Int
@@ -149,15 +186,15 @@ private struct WeekStripView: View {
     private let shortDays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             Button {
                 onShiftWeek(-1)
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 28, height: 48)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 48)
             }
-            .foregroundStyle(.secondary)
 
             HStack(spacing: 4) {
                 ForEach(Array(weekDates.enumerated()), id: \.offset) { idx, date in
@@ -172,11 +209,11 @@ private struct WeekStripView: View {
                     } label: {
                         VStack(spacing: 4) {
                             Text(shortDays[idx])
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(isSelected ? .white.opacity(0.9) : .secondary)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
 
                             Text("\(calendar.component(.day, from: date))")
-                                .font(.subheadline.weight(isSelected || isToday ? .bold : .medium))
+                                .font(.system(.subheadline, design: .rounded, weight: isSelected || isToday ? .bold : .semibold))
                                 .foregroundStyle(
                                     isSelected ? .white : (isToday ? Color.accentColor : .primary)
                                 )
@@ -185,15 +222,15 @@ private struct WeekStripView: View {
                                 .fill(
                                     isSelected
                                     ? .white
-                                    : (hasLessons ? Color.accentColor.opacity(0.6) : .clear)
+                                    : (hasLessons ? Color.accentColor.opacity(0.55) : .clear)
                                 )
                                 .frame(width: 4, height: 4)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 8)
                         .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(isSelected ? Color.accentColor : Color.clear)
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(isSelected ? Color.accentColor : (isToday ? Color.accentColor.opacity(0.1) : Color.clear))
                         )
                     }
                     .buttonStyle(.plain)
@@ -204,119 +241,82 @@ private struct WeekStripView: View {
                 onShiftWeek(1)
             } label: {
                 Image(systemName: "chevron.right")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 28, height: 48)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 48)
             }
-            .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 8)
-        .background(Color(.systemBackground))
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.03), radius: 8, y: 3)
     }
 }
 
-// MARK: - Live Timer Banner
+// MARK: - Inline Break Pill
 
-private struct LiveLessonTimerCard: View {
-    let todayLessons: [ScheduleLessonItem]
+private struct InlineBreakPill: View {
+    let title: String
+    let remaining: String
+    let tint: Color
+    let icon: String
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-            let state = DiaryAnalyticsEngine.timerState(for: todayLessons, now: context.date)
-
-            switch state {
-            case .inLesson(let lesson, _, let progress, _):
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Label("Сейчас урок · \(lesson.lessonNumber)-й", systemImage: "bell.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.blue)
-                        Spacer()
-                        Text("до звонка \(state.remainingFormatted)")
-                            .font(.caption.monospacedDigit().weight(.bold))
-                            .foregroundStyle(.blue)
-                    }
-
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(lesson.subjectTitle)
-                            .font(.headline)
-                        Spacer()
-                        if let room = lesson.resolvedRoom {
-                            Text("каб. \(room)")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    ProgressView(value: progress)
-                        .tint(.blue)
-                }
-                .padding(14)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-
-            case .inBreak(let nextLesson, _, _):
-                HStack(spacing: 12) {
-                    Image(systemName: "cup.and.saucer.fill")
-                        .font(.title3)
-                        .foregroundStyle(.green)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Перемена · далее \(nextLesson.subjectTitle)")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        if let room = nextLesson.resolvedRoom {
-                            Text("каб. \(room) · начало в \(nextLesson.startTimeText)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("начало в \(nextLesson.startTimeText)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    Text(state.remainingFormatted)
-                        .font(.headline.monospacedDigit())
-                        .foregroundStyle(.green)
-                }
-                .padding(14)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-
-            case .beforeSchool(let first, _, _):
-                HStack(spacing: 12) {
-                    Image(systemName: "sunrise.fill")
-                        .font(.title3)
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("До 1-го урока: \(first.subjectTitle)")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Text("в \(first.startTimeText)" + (first.resolvedRoom.map { " · каб. \($0)" } ?? ""))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text(state.remainingFormatted)
-                        .font(.subheadline.monospacedDigit().bold())
-                        .foregroundStyle(.orange)
-                }
-                .padding(14)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-
-            case .afterSchool(let count):
-                HStack(spacing: 10) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .foregroundStyle(.green)
-                    Text("Уроки на сегодня закончились (\(count))")
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                }
-                .padding(12)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-
-            case .noLessonsToday:
-                EmptyView()
-            }
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(tint)
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tint)
+            Spacer()
+            Text("через \(remaining)")
+                .font(.caption.monospacedDigit().weight(.bold))
+                .foregroundStyle(tint)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(
+            Capsule()
+                .fill(tint.opacity(0.12))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(tint.opacity(0.25), lineWidth: 1)
+        )
+        .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Compact Error Banner
+
+private struct CompactErrorBanner: View {
+    let message: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.orange)
+            Text(message.contains("timed out") ? "Госуслуги не отвечают (проверь Direct в VPN)" : message)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.orange.opacity(0.1))
+        )
     }
 }
 
@@ -325,115 +325,227 @@ private struct LiveLessonTimerCard: View {
 private struct LessonRowCard: View {
     let item: ScheduleLessonItem
     let thresholds: GradeThresholds
+    let now: Date
+    let isToday: Bool
+
+    private var isActiveNow: Bool {
+        guard isToday, !item.lesson.isCancelled,
+              let start = item.startDate, let end = item.endDate else {
+            return false
+        }
+        return now >= start && now < end
+    }
+
+    private var isFinished: Bool {
+        guard isToday, let end = item.endDate else { return false }
+        return now >= end
+    }
+
+    private var activeProgress: Double {
+        guard isActiveNow, let start = item.startDate, let end = item.endDate else { return 0 }
+        let total = max(1, end.timeIntervalSince(start))
+        return min(1.0, max(0.0, now.timeIntervalSince(start) / total))
+    }
+
+    private var elapsedMinutes: Int {
+        guard isActiveNow, let start = item.startDate else { return 0 }
+        return max(0, Int(now.timeIntervalSince(start)) / 60)
+    }
+
+    private var remainingFormatted: String {
+        guard isActiveNow, let end = item.endDate else { return "" }
+        let rem = max(0, Int(end.timeIntervalSince(now)))
+        return String(format: "%02d:%02d", rem / 60, rem % 60)
+    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            // Номер и время
-            VStack(spacing: 4) {
-                Text("\(item.lessonNumber)")
-                    .font(.subheadline.bold())
-                    .frame(width: 28, height: 28)
-                    .background(
-                        Circle()
-                            .fill(item.lesson.isCancelled ? Color.red.opacity(0.15) : Color.accentColor.opacity(0.14))
-                    )
-                    .foregroundStyle(item.lesson.isCancelled ? .red : Color.accentColor)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                // Левая колонка: номер + время
+                VStack(spacing: 5) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(badgeBackground)
+                            .frame(width: 30, height: 30)
 
-                Text(item.startTimeText)
-                    .font(.caption2.monospacedDigit().weight(.medium))
-                    .foregroundStyle(.secondary)
+                        if isFinished && !item.lesson.isCancelled {
+                            Image(systemName: "checkmark")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("\(item.lessonNumber)")
+                                .font(.system(.subheadline, design: .rounded, weight: .bold))
+                                .foregroundStyle(badgeForeground)
+                        }
+                    }
 
-                Text(item.endTimeText)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-            .frame(width: 42)
-
-            // Основная инфа
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(item.subjectTitle)
-                        .font(.headline)
-                        .strikethrough(item.lesson.isCancelled, color: .red)
-                        .foregroundStyle(item.lesson.isCancelled ? .secondary : .primary)
-                        .lineLimit(1)
-
-                    if let room = item.resolvedRoom {
-                        Text("каб. \(room)")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                            .foregroundStyle(.secondary)
+                    VStack(spacing: 1) {
+                        Text(item.startTimeText)
+                            .font(.system(.caption2, design: .rounded, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(isActiveNow ? Color.accentColor : .secondary)
+                        Text(item.endTimeText)
+                            .font(.system(.caption2, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.tertiary)
                     }
                 }
+                .frame(width: 40)
 
-                if let teacher = item.lesson.formattedTeacherName {
-                    Text(teacher)
-                        .font(.caption)
-                        .italic()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                // Центр: предмет, кабинет, учитель, ДЗ
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(item.subjectTitle)
+                            .font(.system(.headline, design: .rounded, weight: .bold))
+                            .strikethrough(item.lesson.isCancelled, color: .red)
+                            .foregroundStyle(item.lesson.isCancelled ? .secondary : .primary)
+                            .lineLimit(1)
 
-                if let firstHw = item.homeworks.first {
-                    let allDone = item.homeworks.allSatisfy(\.isCompleted)
-                    HStack(alignment: .top, spacing: 5) {
-                        Image(systemName: allDone ? "checkmark.circle.fill" : "doc.text")
+                        if let room = item.resolvedRoom {
+                            Text(room)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule()
+                                        .fill(isActiveNow ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill))
+                                )
+                                .foregroundStyle(isActiveNow ? Color.accentColor : .secondary)
+                        }
+                    }
+
+                    if let teacher = item.lesson.formattedTeacherName {
+                        Text(teacher)
                             .font(.caption)
-                            .foregroundStyle(allDone ? .green : .secondary)
-                            .padding(.top, 1)
-
-                        Text(firstHw.cleanDescription)
-                            .font(.caption)
-                            .foregroundStyle(allDone ? .secondary : .primary)
-                            .strikethrough(allDone)
-                            .lineLimit(2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    .padding(.top, 2)
+
+                    if let firstHw = item.homeworks.first {
+                        let allDone = item.homeworks.allSatisfy(\.isCompleted)
+                        HStack(alignment: .top, spacing: 7) {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(allDone ? Color.green.opacity(0.6) : Color.accentColor.opacity(0.5))
+                                .frame(width: 3)
+                                .padding(.vertical, 2)
+
+                            Text(firstHw.cleanDescription)
+                                .font(.caption)
+                                .foregroundStyle(allDone ? .secondary : .primary.opacity(0.88))
+                                .strikethrough(allDone)
+                                .lineLimit(2)
+                        }
+                        .padding(.top, 3)
+                    }
+
+                    if item.lesson.isCancelled || item.lesson.isDistant?.value == true || item.hasLocalNote || item.localPhotoCount > 0 {
+                        HStack(spacing: 8) {
+                            if item.lesson.isCancelled {
+                                BadgePill(text: "ОТМЕНЁН", color: .red)
+                            }
+                            if item.lesson.isDistant?.value == true {
+                                BadgePill(text: "ДИСТАНТ", color: .purple)
+                            }
+                            if item.hasLocalNote {
+                                Label("Заметка", systemImage: "note.text")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if item.localPhotoCount > 0 {
+                                Label("\(item.localPhotoCount)", systemImage: "photo")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
                 }
 
-                // Нижние индикаторы (дистант, заметка, фотки, отмена)
-                HStack(spacing: 8) {
-                    if item.lesson.isCancelled {
-                        BadgePill(text: "ОТМЕНЁН", color: .red)
+                Spacer(minLength: 4)
+
+                // Правая колонка: оценки и Н
+                VStack(alignment: .trailing, spacing: 6) {
+                    if item.lesson.isSkipped {
+                        Text("Н")
+                            .font(.system(.subheadline, design: .rounded, weight: .bold))
+                            .frame(width: 30, height: 30)
+                            .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .foregroundStyle(.orange)
                     }
-                    if item.lesson.isDistant?.value == true {
-                        BadgePill(text: "ДИСТАНТ", color: .purple)
-                    }
-                    if item.hasLocalNote {
-                        Label("Заметка", systemImage: "note.text")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    if item.localPhotoCount > 0 {
-                        Label("\(item.localPhotoCount)", systemImage: "photo")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+
+                    ForEach(item.marks, id: \.stableId) { mark in
+                        MarkBadgeView(mark: mark, thresholds: thresholds)
                     }
                 }
             }
 
-            Spacer(minLength: 4)
+            // Живая плашка прогресса прямо внутри активного урока
+            if isActiveNow {
+                VStack(spacing: 6) {
+                    HStack {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 6, height: 6)
+                            Text("Идёт · прошло \(elapsedMinutes) мин")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        Spacer()
+                        Text("осталось \(remainingFormatted)")
+                            .font(.caption2.monospacedDigit().weight(.bold))
+                            .foregroundStyle(Color.accentColor)
+                    }
 
-            // Оценки и пропуск
-            VStack(alignment: .trailing, spacing: 6) {
-                if item.lesson.isSkipped {
-                    Text("Н")
-                        .font(.subheadline.bold())
-                        .frame(width: 30, height: 30)
-                        .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
-                        .foregroundStyle(.orange)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.accentColor.opacity(0.16))
+                            Capsule()
+                                .fill(Color.accentColor)
+                                .frame(width: max(8, geo.size.width * activeProgress))
+                                .animation(.linear(duration: 1.0), value: activeProgress)
+                        }
+                    }
+                    .frame(height: 6)
                 }
-
-                ForEach(item.marks, id: \.stableId) { mark in
-                    MarkBadgeView(mark: mark, thresholds: thresholds)
-                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.08))
+                )
             }
         }
         .padding(14)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-        .opacity(item.lesson.isCancelled ? 0.72 : 1.0)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(
+                    isActiveNow ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.06),
+                    lineWidth: isActiveNow ? 1.5 : 1
+                )
+        )
+        .shadow(
+            color: isActiveNow ? Color.accentColor.opacity(0.16) : .black.opacity(0.03),
+            radius: isActiveNow ? 12 : 6,
+            y: isActiveNow ? 4 : 2
+        )
+        .opacity(item.lesson.isCancelled ? 0.55 : (isFinished ? 0.46 : 1.0))
+    }
+
+    private var badgeBackground: Color {
+        if item.lesson.isCancelled { return Color.red.opacity(0.14) }
+        if isActiveNow { return Color.accentColor }
+        if isFinished { return Color(.tertiarySystemFill) }
+        return Color.accentColor.opacity(0.12)
+    }
+
+    private var badgeForeground: Color {
+        if item.lesson.isCancelled { return .red }
+        if isActiveNow { return .white }
+        return Color.accentColor
     }
 }
 
@@ -445,9 +557,9 @@ struct MarkBadgeView: View {
         let color = mark.numericValue.map { thresholds.color(for: $0) } ?? .secondary
         ZStack(alignment: .bottomTrailing) {
             Text(mark.markValue1?.value ?? "?")
-                .font(.headline.bold())
+                .font(.system(.headline, design: .rounded, weight: .bold))
                 .frame(width: 32, height: 32)
-                .background(color.opacity(0.16), in: RoundedRectangle(cornerRadius: 9))
+                .background(color.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .foregroundStyle(color)
 
             if mark.numericWeight > 1.01 {
@@ -482,21 +594,26 @@ private struct BadgePill: View {
 }
 
 private struct EmptyDayCard: View {
-    let date: Date
-
     var body: some View {
         VStack(spacing: 10) {
             Image(systemName: "sun.max.fill")
                 .font(.system(size: 36))
                 .foregroundStyle(.orange.opacity(0.85))
             Text("Уроков нет")
-                .font(.headline)
+                .font(.system(.headline, design: .rounded, weight: .bold))
             Text("Отдыхай или выбери другой день сверху.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 48)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(.vertical, 52)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+        )
     }
 }

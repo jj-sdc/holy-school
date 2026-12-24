@@ -12,7 +12,7 @@ struct RootView: View {
 
     private var activeHomeworkBadge: Int {
         DiaryAnalyticsEngine.allHomeworks(in: viewModel.snapshot, store: store)
-            .filter { !$0.isCompleted }
+            .filter { !$0.isCompleted && !$0.isOverdue }
             .count
     }
 

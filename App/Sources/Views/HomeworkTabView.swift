@@ -2,6 +2,7 @@ import SwiftUI
 
 private enum HomeworkFilter: String, CaseIterable, Identifiable {
     case active = "Актуальные"
+    case overdue = "Просроч."
     case all = "Все"
     case completed = "Готовые"
 
@@ -27,6 +28,19 @@ struct HomeworkTabView: View {
         DiaryAnalyticsEngine.allHomeworks(in: viewModel.snapshot, store: store)
     }
 
+    private func count(for mode: HomeworkFilter) -> Int {
+        switch mode {
+        case .active:
+            return allItems.filter { !$0.isCompleted && !$0.isOverdue }.count
+        case .overdue:
+            return allItems.filter { !$0.isCompleted && $0.isOverdue }.count
+        case .all:
+            return allItems.count
+        case .completed:
+            return allItems.filter { $0.isCompleted }.count
+        }
+    }
+
     private var filteredItems: [HomeworkItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
@@ -34,7 +48,9 @@ struct HomeworkTabView: View {
             let matchesFilter: Bool
             switch filter {
             case .active:
-                matchesFilter = !item.isCompleted
+                matchesFilter = !item.isCompleted && !item.isOverdue
+            case .overdue:
+                matchesFilter = !item.isCompleted && item.isOverdue
             case .all:
                 matchesFilter = true
             case .completed:
@@ -49,136 +65,145 @@ struct HomeworkTabView: View {
     }
 
     private var groupedItems: [HomeworkDayGroup] {
-        var overdue: [HomeworkItem] = []
         var byDay: [String: (Date?, [HomeworkItem])] = [:]
 
         for item in filteredItems {
-            if item.isOverdue && filter != .completed {
-                overdue.append(item)
-            } else {
-                let key = item.dueDayKey.isEmpty ? "no_date" : item.dueDayKey
-                var entry = byDay[key] ?? (item.dueDate, [])
-                entry.1.append(item)
-                byDay[key] = entry
-            }
-        }
-
-        var groups: [HomeworkDayGroup] = []
-        if !overdue.isEmpty {
-            groups.append(
-                HomeworkDayGroup(
-                    id: "overdue",
-                    title: "Просрочено",
-                    isOverdueGroup: true,
-                    items: overdue
-                )
-            )
+            let key = item.dueDayKey.isEmpty ? "no_date" : item.dueDayKey
+            var entry = byDay[key] ?? (item.dueDate, [])
+            entry.1.append(item)
+            byDay[key] = entry
         }
 
         let sortedDays = byDay.sorted { lhs, rhs in
             let lDate = lhs.value.0 ?? .distantFuture
             let rDate = rhs.value.0 ?? .distantFuture
-            return lDate < rDate
+            // Просроченные удобнее видеть от самых свежих к старым
+            return filter == .overdue ? (lDate > rDate) : (lDate < rDate)
         }
 
-        for (key, pair) in sortedDays {
-            groups.append(
-                HomeworkDayGroup(
-                    id: key,
-                    title: sectionTitle(for: pair.0, fallbackKey: key),
-                    isOverdueGroup: false,
-                    items: pair.1
-                )
+        return sortedDays.map { key, pair in
+            HomeworkDayGroup(
+                id: key,
+                title: sectionTitle(for: pair.0, fallbackKey: key),
+                isOverdueGroup: filter == .overdue,
+                items: pair.1
             )
         }
-
-        return groups
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("Фильтр", selection: $filter) {
-                    ForEach(HomeworkFilter.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
+            ScrollView {
+                VStack(spacing: 18) {
+                    // Нативные капсульные фильтры
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(HomeworkFilter.allCases) { mode in
+                                FilterChip(
+                                    title: mode.rawValue,
+                                    count: count(for: mode),
+                                    isSelected: filter == mode,
+                                    isWarning: mode == .overdue
+                                ) {
+                                    withAnimation(.snappy) {
+                                        filter = mode
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
                     }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(Color(.systemBackground))
+                    .padding(.top, 4)
 
-                Divider()
-
-                if groupedItems.isEmpty {
-                    ScrollView {
-                        VStack(spacing: 12) {
-                            Image(systemName: filter == .active ? "checkmark.circle.fill" : "tray")
-                                .font(.system(size: 40))
-                                .foregroundStyle(filter == .active ? .green : .secondary)
+                    if groupedItems.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: emptyIcon)
+                                .font(.system(size: 38))
+                                .foregroundStyle(emptyColor)
                             Text(emptyTitle)
-                                .font(.headline)
+                                .font(.system(.headline, design: .rounded, weight: .bold))
                             Text(emptySubtitle)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 64)
+                        .padding(.vertical, 56)
                         .padding(.horizontal, 24)
-                    }
-                    .background(Color(.systemGroupedBackground))
-                    .refreshable {
-                        await viewModel.refreshData()
-                    }
-                } else {
-                    List {
-                        ForEach(groupedItems) { group in
-                            Section {
-                                ForEach(group.items) { item in
-                                    HomeworkRowView(
-                                        item: item,
-                                        isCopied: copiedId == item.id,
-                                        onToggle: {
-                                            store.toggleHomework(
-                                                id: item.id,
-                                                serverCompleted: item.serverCompleted
-                                            )
-                                        },
-                                        onCopyAI: {
-                                            store.copyHomeworkForAI(
-                                                subject: item.subjectTitle,
-                                                homeworkText: item.cleanDescription
-                                            )
-                                            copiedId = item.id
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-                                                if copiedId == item.id {
-                                                    copiedId = nil
-                                                }
-                                            }
+                        .background(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                        )
+                        .padding(.horizontal, 16)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 24) {
+                            ForEach(groupedItems) { group in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 6) {
+                                        if group.isOverdueGroup {
+                                            Image(systemName: "clock.badge.exclamationmark.fill")
+                                                .font(.caption.weight(.bold))
+                                                .foregroundStyle(.red)
                                         }
-                                    )
-                                }
-                            } header: {
-                                HStack(spacing: 6) {
-                                    if group.isOverdueGroup {
-                                        Image(systemName: "flame.fill")
-                                            .foregroundStyle(.red)
+                                        Text(group.title)
+                                            .font(.system(.subheadline, design: .rounded, weight: .bold))
+                                            .foregroundStyle(group.isOverdueGroup ? .red : .secondary)
+
+                                        Spacer()
+
+                                        Text("\(group.items.count)")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(Color(.tertiarySystemFill), in: Capsule())
                                     }
-                                    Text(group.title)
-                                        .foregroundStyle(group.isOverdueGroup ? .red : .secondary)
+                                    .padding(.horizontal, 4)
+
+                                    VStack(spacing: 10) {
+                                        ForEach(group.items) { item in
+                                            HomeworkCardView(
+                                                item: item,
+                                                isCopied: copiedId == item.id,
+                                                onToggle: {
+                                                    store.toggleHomework(
+                                                        id: item.id,
+                                                        serverCompleted: item.serverCompleted
+                                                    )
+                                                },
+                                                onCopyAI: {
+                                                    store.copyHomeworkForAI(
+                                                        subject: item.subjectTitle,
+                                                        homeworkText: item.cleanDescription
+                                                    )
+                                                    copiedId = item.id
+                                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                                        if copiedId == item.id {
+                                                            copiedId = nil
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                    .listStyle(.insetGrouped)
-                    .refreshable {
-                        await viewModel.refreshData()
+                        .padding(.horizontal, 16)
                     }
                 }
+                .padding(.bottom, 24)
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("Домашка")
             .searchable(text: $searchText, prompt: "Поиск по предмету или тексту")
+            .refreshable {
+                await viewModel.refreshData()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -188,6 +213,7 @@ struct HomeworkTabView: View {
                             ProgressView()
                         } else {
                             Image(systemName: "arrow.clockwise")
+                                .fontWeight(.semibold)
                         }
                     }
                     .disabled(viewModel.isLoading)
@@ -196,10 +222,27 @@ struct HomeworkTabView: View {
         }
     }
 
+    private var emptyIcon: String {
+        if !searchText.isEmpty { return "magnifyingglass" }
+        switch filter {
+        case .active, .overdue: return "checkmark.circle.fill"
+        case .all, .completed: return "tray"
+        }
+    }
+
+    private var emptyColor: Color {
+        if !searchText.isEmpty { return .secondary }
+        switch filter {
+        case .active, .overdue: return .green
+        case .all, .completed: return .secondary
+        }
+    }
+
     private var emptyTitle: String {
         if !searchText.isEmpty { return "Ничего не найдено" }
         switch filter {
-        case .active: return "Всё сделано!"
+        case .active: return "На ближайшие дни чисто"
+        case .overdue: return "Просроченных нет"
         case .all: return "Заданий пока нет"
         case .completed: return "Нет выполненных ДЗ"
         }
@@ -208,37 +251,105 @@ struct HomeworkTabView: View {
     private var emptySubtitle: String {
         if !searchText.isEmpty { return "Попробуй другой запрос." }
         switch filter {
-        case .active: return "Невыполненных заданий не осталось."
+        case .active: return "Актуальных невыполненных заданий нет."
+        case .overdue: return "Все старые хвосты закрыты."
         case .all: return "Потяни вниз, чтобы обновить дневник."
         case .completed: return "Отмечай выполненные задания галочкой."
         }
     }
+
+    private static let weekdayDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "ru_RU")
+        df.dateFormat = "EEEE (dd.MM)"
+        return df
+    }()
 
     private func sectionTitle(for date: Date?, fallbackKey: String) -> String {
         guard let date else {
             return fallbackKey == "no_date" ? "Без даты" : fallbackKey
         }
         let cal = MySchoolDateHelper.calendar
-        if cal.isDateInToday(date) { return "Сегодня" }
-        if cal.isDateInTomorrow(date) { return "Завтра" }
+        let todayStart = cal.startOfDay(for: Date())
+        let dayAfterTomorrow = cal.date(byAdding: .day, value: 2, to: todayStart)
+
+        if cal.isDateInToday(date) { return "На сегодня" }
+        if cal.isDateInTomorrow(date) { return "На завтра" }
+        if let dayAfterTomorrow, cal.isDate(date, inSameDayAs: dayAfterTomorrow) {
+            return "На послезавтра"
+        }
         if cal.isDateInYesterday(date) { return "Вчера" }
 
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "ru_RU")
-        df.dateFormat = "EEEE, d MMMM"
-        return df.string(from: date).capitalized
+        return Self.weekdayDateFormatter.string(from: date).capitalized
     }
 }
 
-private struct HomeworkRowView: View {
+// MARK: - Filter Chip
+
+private struct FilterChip: View {
+    let title: String
+    let count: Int
+    let isSelected: Bool
+    let isWarning: Bool
+    let action: () -> Void
+
+    private var activeTint: Color {
+        isWarning ? .red : Color.accentColor
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(.subheadline, design: .rounded, weight: .semibold))
+
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(isSelected ? .white.opacity(0.24) : (isWarning ? Color.red.opacity(0.15) : Color(.tertiarySystemFill)))
+                        )
+                        .foregroundStyle(isSelected ? .white : (isWarning ? .red : .secondary))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(
+                Capsule()
+                    .fill(isSelected ? activeTint : Color(.secondarySystemGroupedBackground))
+            )
+            .foregroundStyle(isSelected ? .white : .primary)
+            .overlay(
+                Capsule()
+                    .strokeBorder(isSelected ? Color.clear : Color.primary.opacity(0.07), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Homework Card
+
+private struct HomeworkCardView: View {
     let item: HomeworkItem
     let isCopied: Bool
     let onToggle: () -> Void
     let onCopyAI: () -> Void
 
+    private var uniqueMaterials: [HomeworkMaterialDTO] {
+        var seen = Set<String>()
+        return item.materials.filter { mat in
+            let key = "\(mat.name ?? "")|\(mat.link ?? "")"
+            return seen.insert(key).inserted
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
                 Button(action: onToggle) {
                     Image(systemName: item.isCompleted ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
@@ -247,39 +358,32 @@ private struct HomeworkRowView: View {
                 .buttonStyle(.plain)
                 .padding(.top, 1)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(item.subjectTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(item.isCompleted ? .secondary : .primary)
-
-                        Spacer()
-
-                        if item.isOverdue, let due = item.dueDate {
-                            Text(due.formatted(.dateTime.day().month(.abbreviated)))
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.red.opacity(0.15), in: Capsule())
-                                .foregroundStyle(.red)
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(item.subjectTitle)
+                        .font(.system(.headline, design: .rounded, weight: .bold))
+                        .foregroundStyle(item.isCompleted ? .secondary : .primary)
 
                     Text(item.cleanDescription)
                         .font(.subheadline)
                         .strikethrough(item.isCompleted)
-                        .foregroundStyle(item.isCompleted ? .secondary : .primary)
+                        .foregroundStyle(item.isCompleted ? .secondary : .primary.opacity(0.9))
                         .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+
+                Spacer(minLength: 0)
             }
 
-            if !item.materials.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(item.materials.enumerated()), id: \.offset) { _, mat in
+            if !uniqueMaterials.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(uniqueMaterials.enumerated()), id: \.offset) { _, mat in
                         if let link = mat.link, let url = URL(string: link) {
                             Link(destination: url) {
                                 Label(mat.name ?? "Файл", systemImage: "paperclip")
-                                    .font(.caption)
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                         } else if let name = mat.name {
                             Label(name, systemImage: "paperclip")
@@ -288,7 +392,7 @@ private struct HomeworkRowView: View {
                         }
                     }
                 }
-                .padding(.leading, 32)
+                .padding(.leading, 34)
             }
 
             HStack {
@@ -298,13 +402,28 @@ private struct HomeworkRowView: View {
                         isCopied ? "Скопировано" : "Для ИИ",
                         systemImage: isCopied ? "checkmark" : "sparkles"
                     )
-                    .font(.caption.weight(.medium))
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule()
+                            .fill(isCopied ? Color.green.opacity(0.16) : Color.accentColor.opacity(0.12))
+                    )
+                    .foregroundStyle(isCopied ? .green : Color.accentColor)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .tint(isCopied ? .green : .accentColor)
+                .buttonStyle(.plain)
             }
         }
-        .padding(.vertical, 4)
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.03), radius: 6, y: 2)
+        .opacity(item.isCompleted ? 0.62 : 1.0)
     }
 }
