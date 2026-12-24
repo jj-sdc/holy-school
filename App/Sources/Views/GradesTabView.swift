@@ -17,42 +17,22 @@ struct GradesTabView: View {
     @State private var selectedSubject: SubjectGradeSummary?
     @State private var radarDate: Date = MySchoolDateHelper.startOfDay(Date())
 
+    @State private var cachedPeriods: [StudyPeriodDTO] = []
+    @State private var cachedSummaries: [SubjectGradeSummary] = []
+    @State private var cachedRadarItems: [AskRadarItem] = []
+
     private var calendar: Calendar { MySchoolDateHelper.calendar }
 
-    private var studyPeriods: [StudyPeriodDTO] {
-        DiaryAnalyticsEngine.studyPeriods(in: viewModel.snapshot)
-    }
-
-    private var selectedPeriod: StudyPeriodDTO? {
-        guard selectedPeriodTag != "ALL" else { return nil }
-        return studyPeriods.first { periodKey($0) == selectedPeriodTag }
-    }
-
-    private var summaries: [SubjectGradeSummary] {
-        DiaryAnalyticsEngine.subjectSummaries(
-            in: viewModel.snapshot,
-            period: selectedPeriod
-        )
-    }
-
     private var overallGPA: Double? {
-        DiaryAnalyticsEngine.overallGPA(from: summaries)
+        DiaryAnalyticsEngine.overallGPA(from: cachedSummaries)
     }
 
     private var totalMarksCount: Int {
-        summaries.reduce(0) { $0 + $1.markCount }
+        cachedSummaries.reduce(0) { $0 + $1.markCount }
     }
 
     private var totalSkipsCount: Int {
-        summaries.reduce(0) { $0 + $1.skipsCount }
-    }
-
-    private var radarItems: [AskRadarItem] {
-        DiaryAnalyticsEngine.askRadar(
-            for: radarDate,
-            in: viewModel.snapshot,
-            store: store
-        )
+        cachedSummaries.reduce(0) { $0 + $1.skipsCount }
     }
 
     var body: some View {
@@ -97,10 +77,28 @@ struct GradesTabView: View {
                 }
             }
             .onAppear {
-                selectInitialPeriodIfNeeded()
+                recomputeAll()
             }
             .onChange(of: viewModel.snapshot?.fetchedAt) { _, _ in
-                selectInitialPeriodIfNeeded()
+                recomputeAll()
+            }
+            .onChange(of: selectedPeriodTag) { _, _ in
+                recomputeSummaries()
+            }
+            .onChange(of: radarDate) { _, _ in
+                recomputeRadar()
+            }
+            .onChange(of: mode) { _, newMode in
+                if newMode == .radar {
+                    recomputeRadar()
+                }
+            }
+            .onReceive(store.objectWillChange) { _ in
+                Task { @MainActor in
+                    if mode == .radar {
+                        recomputeRadar()
+                    }
+                }
             }
             .sheet(item: $selectedSubject) { summary in
                 SubjectCalculatorSheet(summary: summary, store: store)
@@ -108,14 +106,48 @@ struct GradesTabView: View {
         }
     }
 
+    private func recomputeAll() {
+        cachedPeriods = DiaryAnalyticsEngine.studyPeriods(in: viewModel.snapshot)
+        if !didPickInitialPeriod, !cachedPeriods.isEmpty {
+            if let active = DiaryAnalyticsEngine.activePeriod(in: viewModel.snapshot) {
+                selectedPeriodTag = periodKey(active)
+            } else {
+                selectedPeriodTag = "ALL"
+            }
+            didPickInitialPeriod = true
+        }
+        recomputeSummaries()
+        if mode == .radar {
+            recomputeRadar()
+        }
+    }
+
+    private func recomputeSummaries() {
+        let period: StudyPeriodDTO? = selectedPeriodTag == "ALL"
+            ? nil
+            : cachedPeriods.first { periodKey($0) == selectedPeriodTag }
+        cachedSummaries = DiaryAnalyticsEngine.subjectSummaries(
+            in: viewModel.snapshot,
+            period: period
+        )
+    }
+
+    private func recomputeRadar() {
+        cachedRadarItems = DiaryAnalyticsEngine.askRadar(
+            for: radarDate,
+            in: viewModel.snapshot,
+            store: store
+        )
+    }
+
     // MARK: - Grades List
 
     private var gradesContent: some View {
         VStack(spacing: 14) {
-            if !studyPeriods.isEmpty {
+            if !cachedPeriods.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(Array(studyPeriods.enumerated()), id: \.offset) { _, period in
+                        ForEach(Array(cachedPeriods.enumerated()), id: \.offset) { _, period in
                             let key = periodKey(period)
                             PeriodChipButton(
                                 title: shortPeriodLabel(period),
@@ -178,7 +210,7 @@ struct GradesTabView: View {
             )
             .padding(.horizontal, 16)
 
-            if summaries.isEmpty {
+            if cachedSummaries.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "chart.bar.xaxis")
                         .font(.largeTitle)
@@ -204,7 +236,7 @@ struct GradesTabView: View {
                 .padding(.horizontal, 16)
             } else {
                 LazyVStack(spacing: 10) {
-                    ForEach(summaries) { summary in
+                    ForEach(cachedSummaries) { summary in
                         Button {
                             selectedSubject = summary
                         } label: {
@@ -224,10 +256,9 @@ struct GradesTabView: View {
     // MARK: - Schedule Ask Radar
 
     private var radarContent: some View {
-        let highRiskCount = radarItems.filter { $0.level == .high }.count
+        let highRiskCount = cachedRadarItems.filter { $0.level == .high }.count
 
         return VStack(spacing: 12) {
-            // Выбор дня расписания
             HStack(spacing: 10) {
                 Button {
                     shiftRadarDate(by: -1)
@@ -251,11 +282,11 @@ struct GradesTabView: View {
                         Text(radarDayTitle(radarDate))
                             .font(.system(.subheadline, design: .rounded, weight: .bold))
                             .foregroundStyle(.primary)
-                        if !radarItems.isEmpty {
+                        if !cachedRadarItems.isEmpty {
                             Text(
                                 highRiskCount > 0
-                                ? "Опасно на \(highRiskCount) из \(radarItems.count) уроков"
-                                : "Спокойный день · \(radarItems.count) ур."
+                                ? "Опасно на \(highRiskCount) из \(cachedRadarItems.count) уроков"
+                                : "Спокойный день · \(cachedRadarItems.count) ур."
                             )
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(highRiskCount > 0 ? Color.red : Color.green)
@@ -289,7 +320,7 @@ struct GradesTabView: View {
             )
             .padding(.horizontal, 16)
 
-            if radarItems.isEmpty {
+            if cachedRadarItems.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "sun.max.fill")
                         .font(.system(size: 34))
@@ -325,7 +356,7 @@ struct GradesTabView: View {
                 .padding(.horizontal, 16)
             } else {
                 LazyVStack(spacing: 10) {
-                    ForEach(radarItems) { item in
+                    ForEach(cachedRadarItems) { item in
                         AskRadarCard(item: item)
                     }
                 }
@@ -355,16 +386,6 @@ struct GradesTabView: View {
         if calendar.isDateInTomorrow(date) { return "Завтра · \(formatted)" }
         if calendar.isDateInYesterday(date) { return "Вчера · \(formatted)" }
         return formatted
-    }
-
-    private func selectInitialPeriodIfNeeded() {
-        guard !didPickInitialPeriod, !studyPeriods.isEmpty else { return }
-        if let active = DiaryAnalyticsEngine.activePeriod(in: viewModel.snapshot) {
-            selectedPeriodTag = periodKey(active)
-        } else {
-            selectedPeriodTag = "ALL"
-        }
-        didPickInitialPeriod = true
     }
 
     private func periodKey(_ period: StudyPeriodDTO) -> String {

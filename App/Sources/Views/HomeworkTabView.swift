@@ -23,28 +23,25 @@ struct HomeworkTabView: View {
     @State private var filter: HomeworkFilter = .active
     @State private var searchText: String = ""
     @State private var copiedId: String?
-
-    private var allItems: [HomeworkItem] {
-        DiaryAnalyticsEngine.allHomeworks(in: viewModel.snapshot, store: store)
-    }
+    @State private var cachedAllItems: [HomeworkItem] = []
 
     private func count(for mode: HomeworkFilter) -> Int {
         switch mode {
         case .active:
-            return allItems.filter { !$0.isCompleted && !$0.isOverdue }.count
+            return cachedAllItems.filter { !$0.isCompleted && !$0.isOverdue }.count
         case .overdue:
-            return allItems.filter { !$0.isCompleted && $0.isOverdue }.count
+            return cachedAllItems.filter { !$0.isCompleted && $0.isOverdue }.count
         case .all:
-            return allItems.count
+            return cachedAllItems.count
         case .completed:
-            return allItems.filter { $0.isCompleted }.count
+            return cachedAllItems.filter { $0.isCompleted }.count
         }
     }
 
     private var filteredItems: [HomeworkItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        return allItems.filter { item in
+        return cachedAllItems.filter { item in
             let matchesFilter: Bool
             switch filter {
             case .active:
@@ -77,7 +74,6 @@ struct HomeworkTabView: View {
         let sortedDays = byDay.sorted { lhs, rhs in
             let lDate = lhs.value.0 ?? .distantFuture
             let rDate = rhs.value.0 ?? .distantFuture
-            // Просроченные и готовые — от свежих к старым
             return (filter == .overdue || filter == .completed) ? (lDate > rDate) : (lDate < rDate)
         }
 
@@ -94,8 +90,38 @@ struct HomeworkTabView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
-                    // Нативные капсульные фильтры
+                VStack(spacing: 14) {
+                    // Встроенный поиск без фризов системного SearchController при свайпе вкладок
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        TextField("Поиск по предмету или тексту", text: $searchText)
+                            .font(.subheadline)
+                            .autocorrectionDisabled()
+                        if !searchText.isEmpty {
+                            Button {
+                                searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(HomeworkFilter.allCases) { mode in
@@ -113,7 +139,6 @@ struct HomeworkTabView: View {
                         }
                         .padding(.horizontal, 16)
                     }
-                    .padding(.top, 4)
 
                     if groupedItems.isEmpty {
                         VStack(spacing: 10) {
@@ -151,7 +176,7 @@ struct HomeworkTabView: View {
                                         }
                                         Text(group.title)
                                             .font(.system(.subheadline, design: .rounded, weight: .bold))
-                                            .foregroundStyle(group.isOverdueGroup ? .red : .secondary)
+                                            .foregroundStyle(group.isOverdueGroup ? Color.red : Color.secondary)
 
                                         Spacer()
 
@@ -200,7 +225,6 @@ struct HomeworkTabView: View {
             }
             .background(Color.clear)
             .navigationTitle("Домашка")
-            .searchable(text: $searchText, prompt: "Поиск по предмету или тексту")
             .refreshable {
                 await viewModel.refreshData()
             }
@@ -219,7 +243,22 @@ struct HomeworkTabView: View {
                     .disabled(viewModel.isLoading)
                 }
             }
+            .onAppear {
+                recomputeHomeworks()
+            }
+            .onChange(of: viewModel.snapshot?.fetchedAt) { _, _ in
+                recomputeHomeworks()
+            }
+            .onReceive(store.objectWillChange) { _ in
+                Task { @MainActor in
+                    recomputeHomeworks()
+                }
+            }
         }
+    }
+
+    private func recomputeHomeworks() {
+        cachedAllItems = DiaryAnalyticsEngine.allHomeworks(in: viewModel.snapshot, store: store)
     }
 
     private var emptyIcon: String {
@@ -310,9 +349,9 @@ private struct FilterChip: View {
                         .padding(.vertical, 2)
                         .background(
                             Capsule()
-                               .fill(isSelected ? Color.white.opacity(0.24) : (isWarning ? Color.red.opacity(0.15) : Color(.tertiarySystemFill)))
+                                .fill(isSelected ? Color.white.opacity(0.24) : (isWarning ? Color.red.opacity(0.15) : Color(.tertiarySystemFill)))
                         )
-                        .foregroundStyle(isSelected ? .white : (isWarning ? .red : .secondary))
+                        .foregroundStyle(isSelected ? Color.white : (isWarning ? Color.red : Color.secondary))
                 }
             }
             .padding(.horizontal, 14)
@@ -321,7 +360,7 @@ private struct FilterChip: View {
                 Capsule()
                     .fill(isSelected ? activeTint : Color(.secondarySystemGroupedBackground))
             )
-            .foregroundStyle(isSelected ? .white : .primary)
+            .foregroundStyle(isSelected ? Color.white : Color.primary)
             .overlay(
                 Capsule()
                     .strokeBorder(isSelected ? Color.clear : Color.primary.opacity(0.07), lineWidth: 1)
@@ -353,7 +392,7 @@ private struct HomeworkCardView: View {
                 Button(action: onToggle) {
                     Image(systemName: item.isCompleted ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
-                        .foregroundStyle(item.isCompleted ? .green : (item.isOverdue ? .red : .secondary))
+                        .foregroundStyle(item.isCompleted ? Color.green : (item.isOverdue ? Color.red : Color.secondary))
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 1)
@@ -361,7 +400,7 @@ private struct HomeworkCardView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(item.subjectTitle)
                         .font(.system(.headline, design: .rounded, weight: .bold))
-                        .foregroundStyle(item.isCompleted ? .secondary : .primary)
+                        .foregroundStyle(item.isCompleted ? Color.secondary : Color.primary)
 
                     Text(item.cleanDescription)
                         .font(.subheadline)
@@ -409,7 +448,7 @@ private struct HomeworkCardView: View {
                         Capsule()
                             .fill(isCopied ? Color.green.opacity(0.16) : Color.accentColor.opacity(0.12))
                     )
-                    .foregroundStyle(isCopied ? .green : Color.accentColor)
+                    .foregroundStyle(isCopied ? Color.green : Color.accentColor)
                 }
                 .buttonStyle(.plain)
             }
@@ -423,7 +462,6 @@ private struct HomeworkCardView: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.03), radius: 6, y: 2)
         .opacity(item.isCompleted ? 0.62 : 1.0)
     }
 }

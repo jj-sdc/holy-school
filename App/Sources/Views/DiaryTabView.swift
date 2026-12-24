@@ -7,6 +7,8 @@ struct DiaryTabView: View {
 
     @State private var selectedDate: Date = MySchoolDateHelper.startOfDay(Date())
     @State private var selectedLesson: ScheduleLessonItem?
+    @State private var cachedLessons: [ScheduleLessonItem] = []
+    @State private var cachedLessonDayKeys: Set<String> = []
 
     private var calendar: Calendar { MySchoolDateHelper.calendar }
 
@@ -18,21 +20,6 @@ struct DiaryTabView: View {
             return []
         }
         return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: monday) }
-    }
-
-    private var lessonDayKeys: Set<String> {
-        guard let lessons = viewModel.snapshot?.lessons else { return [] }
-        var keys = Set<String>()
-        for lesson in lessons {
-            if let raw = lesson.startDatetime, raw.count >= 10 {
-                keys.insert(String(raw.prefix(10)))
-            }
-        }
-        return keys
-    }
-
-    private var dayLessons: [ScheduleLessonItem] {
-        DiaryAnalyticsEngine.lessons(for: selectedDate, in: viewModel.snapshot, store: store)
     }
 
     private var isTodaySelected: Bool {
@@ -47,12 +34,11 @@ struct DiaryTabView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                let items = dayLessons
                 VStack(spacing: 16) {
                     WeekStripCard(
                         selectedDate: $selectedDate,
                         weekDates: weekDates,
-                        lessonDayKeys: lessonDayKeys,
+                        lessonDayKeys: cachedLessonDayKeys,
                         onShiftWeek: shiftWeek
                     )
 
@@ -61,12 +47,11 @@ struct DiaryTabView: View {
                     }
 
                     if isTodaySelected {
-                        // Редкий тик раз в 30 сек только для смены активного/прошедшего урока (не грузит 120 Гц скролл)
                         TimelineView(.periodic(from: .now, by: 30.0)) { context in
-                            lessonsList(items: items, now: context.date)
+                            lessonsList(items: cachedLessons, now: context.date)
                         }
                     } else {
-                        lessonsList(items: items, now: Date())
+                        lessonsList(items: cachedLessons, now: Date())
                     }
                 }
                 .padding(.horizontal, 16)
@@ -95,16 +80,16 @@ struct DiaryTabView: View {
                                     )
                             } else {
                                 ZStack {
-                            Circle()
-                                .fill(Color.accentColor.opacity(0.16))
-                                .frame(width: 34, height: 34)
-                            Text(userInitial)
-                                .font(.system(.headline, design: .rounded, weight: .bold))
-                                .foregroundStyle(Color.accentColor)
+                                    Circle()
+                                        .fill(Color.accentColor.opacity(0.16))
+                                        .frame(width: 34, height: 34)
+                                    Text(userInitial)
+                                        .font(.system(.headline, design: .rounded, weight: .bold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
                         }
-                    }
-                }
-                .buttonStyle(.plain)
+                        .buttonStyle(.plain)
 
                         if !isTodaySelected {
                             Button("Сегодня") {
@@ -130,6 +115,22 @@ struct DiaryTabView: View {
                     .disabled(viewModel.isLoading)
                 }
             }
+            .onAppear {
+                recomputeDayKeys()
+                recomputeSchedule()
+            }
+            .onChange(of: selectedDate) { _, _ in
+                recomputeSchedule()
+            }
+            .onChange(of: viewModel.snapshot?.fetchedAt) { _, _ in
+                recomputeDayKeys()
+                recomputeSchedule()
+            }
+            .onReceive(store.objectWillChange) { _ in
+                Task { @MainActor in
+                    recomputeSchedule()
+                }
+            }
             .sheet(item: $selectedLesson) { item in
                 LessonDetailSheet(
                     item: item,
@@ -138,6 +139,24 @@ struct DiaryTabView: View {
                 )
             }
         }
+    }
+
+    private func recomputeDayKeys() {
+        guard let lessons = viewModel.snapshot?.lessons else {
+            cachedLessonDayKeys = []
+            return
+        }
+        var keys = Set<String>()
+        for lesson in lessons {
+            if let raw = lesson.startDatetime, raw.count >= 10 {
+                keys.insert(String(raw.prefix(10)))
+            }
+        }
+        cachedLessonDayKeys = keys
+    }
+
+    private func recomputeSchedule() {
+        cachedLessons = DiaryAnalyticsEngine.lessons(for: selectedDate, in: viewModel.snapshot, store: store)
     }
 
     @ViewBuilder
@@ -302,7 +321,7 @@ private struct WeekStripCard: View {
     }
 }
 
-// MARK: - Live Break Pill (self-updating every 1s)
+// MARK: - Live Break Pill
 
 private struct LiveBreakPill: View {
     let title: String
@@ -524,11 +543,10 @@ private struct LessonRowCard: View {
                 )
         )
         .opacity(item.lesson.isCancelled ? 0.55 : (isFinished ? 0.48 : 1.0))
-        // Снежинки перекрывают именно прошедшие уроки
         .overlay {
             if isFinished && isNewYearMode {
                 SnowfallOverlayView(density: 4, seedOffset: snowSeed)
-    .opacity(0.6)
+                    .opacity(0.6)
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
         }

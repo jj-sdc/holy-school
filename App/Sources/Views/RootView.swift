@@ -6,6 +6,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: Int = 0
+    @State private var cachedHomeworkBadge: Int = 0
     @State private var showTOTPSetup = false
     @State private var showWelcomeSplash = false
     @State private var welcomePending = true
@@ -15,12 +16,6 @@ struct RootView: View {
     init(viewModel: AppViewModel, store: LocalUserStore = .shared) {
         self.viewModel = viewModel
         self.store = store
-    }
-
-    private var activeHomeworkBadge: Int {
-        DiaryAnalyticsEngine.allHomeworks(in: viewModel.snapshot, store: store)
-            .filter { !$0.isCompleted && !$0.isOverdue }
-            .count
     }
 
     var body: some View {
@@ -64,7 +59,7 @@ struct RootView: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     FloatingTabBar(
                         selectedTab: $selectedTab,
-                        homeworkBadge: activeHomeworkBadge
+                        homeworkBadge: cachedHomeworkBadge
                     )
                 }
             } else {
@@ -96,7 +91,16 @@ struct RootView: View {
             TOTPSetupSheetView(viewModel: viewModel)
         }
         .onAppear {
+            recomputeBadge()
             triggerWelcomeIfReady()
+        }
+        .onChange(of: viewModel.snapshot?.fetchedAt) { _, _ in
+            recomputeBadge()
+        }
+        .onReceive(store.objectWillChange) { _ in
+            Task { @MainActor in
+                recomputeBadge()
+            }
         }
         .environment(\.locale, Locale(identifier: "ru_RU"))
         .task {
@@ -124,6 +128,12 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    private func recomputeBadge() {
+        cachedHomeworkBadge = DiaryAnalyticsEngine.allHomeworks(in: viewModel.snapshot, store: store)
+            .filter { !$0.isCompleted && !$0.isOverdue }
+            .count
     }
 
     private func triggerWelcomeIfReady() {
