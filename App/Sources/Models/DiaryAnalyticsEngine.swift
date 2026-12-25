@@ -179,6 +179,11 @@ struct AskRadarItem: Identifiable, Hashable, Sendable {
 
 enum DiaryAnalyticsEngine {
 
+    private static func isIgnoredSubject(_ raw: String?) -> Bool {
+        let name = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return name == "математика"
+    }
+
     // MARK: - Schedule Building
 
     @MainActor
@@ -198,8 +203,7 @@ enum DiaryAnalyticsEngine {
             .filter { lesson in
                 guard let parsed = MySchoolDateHelper.parseDate(lesson.startDatetime) else { return false }
                 guard MySchoolDateHelper.dayKey(for: parsed) == targetDayKey else { return false }
-                let name = (lesson.subjectName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if name == "математика" { return false }
+                if isIgnoredSubject(lesson.subjectName) { return false }
                 return seenIds.insert(lesson.stableId).inserted
             }
             .sorted { lhs, rhs in
@@ -215,6 +219,7 @@ enum DiaryAnalyticsEngine {
         }
 
         let dayHomeworks = snapshot.homeworks.filter { hw in
+            guard !isIgnoredSubject(hw.subjectName) else { return false }
             guard let parsed = MySchoolDateHelper.parseDate(hw.planReadyDate) else { return false }
             return MySchoolDateHelper.dayKey(for: parsed) == targetDayKey
         }
@@ -242,11 +247,21 @@ enum DiaryAnalyticsEngine {
                 resolvedEnd = apiEnd ?? matchedSlot?.endDate(on: date)
             }
 
-            let resolvedRoom = store.resolveRoom(
-                subject: lesson.subjectName,
-                date: date,
-                apiRoom: lesson.room
-            )
+            let cloudRoom = NotificationManager.shared
+                .lessonEvent(for: date, subject: lesson.subjectName ?? "")?
+                .newRoom?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let resolvedRoom: String?
+            if let cloudRoom, !cloudRoom.isEmpty {
+                resolvedRoom = cloudRoom
+            } else {
+                resolvedRoom = store.resolveRoom(
+                    subject: lesson.subjectName,
+                    date: date,
+                    apiRoom: lesson.room
+                )
+            }
 
             let lessonMarks = dayMarks.filter { mark in
                 if let mLessonId = mark.lessonId, !mLessonId.isEmpty {
@@ -296,7 +311,7 @@ enum DiaryAnalyticsEngine {
         }
     }
 
-    // MARK: - Homework Feed
+    // MARK: - Homework Feed (без «Математики»)
 
     @MainActor
     static func allHomeworks(
@@ -308,6 +323,7 @@ enum DiaryAnalyticsEngine {
         let statusMap = homeworkStatusMap(from: snapshot.homeworkStatuses)
 
         return snapshot.homeworks
+            .filter { !isIgnoredSubject($0.subjectName) }
             .map { makeHomeworkItem($0, statusMap: statusMap, store: store, now: now) }
             .sorted { lhs, rhs in
                 let lDate = lhs.dueDate ?? .distantFuture
@@ -725,7 +741,7 @@ enum DiaryAnalyticsEngine {
         let start = cal.startOfDay(for: date)
 
         let futureDates = snapshot.lessons
-            .filter { !$0.isCancelled }
+            .filter { !$0.isCancelled && !isIgnoredSubject($0.subjectName) }
             .compactMap { MySchoolDateHelper.parseDate($0.startDatetime) }
             .map { cal.startOfDay(for: $0) }
             .filter { $0 > start }
@@ -739,7 +755,7 @@ enum DiaryAnalyticsEngine {
         let cal = MySchoolDateHelper.calendar
         var countsBySubjectAndWeek: [String: [String: Int]] = [:]
 
-        for lesson in snapshot.lessons where !lesson.isCancelled {
+        for lesson in snapshot.lessons where !lesson.isCancelled && !isIgnoredSubject(lesson.subjectName) {
             let name = cleanSubjectName(lesson.subjectName)
             guard !isNonGradedActivity(name) else { continue }
             guard let date = MySchoolDateHelper.parseDate(lesson.startDatetime) else { continue }

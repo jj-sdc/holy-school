@@ -12,6 +12,8 @@ struct MoreTabView: View {
     @State private var showLogoutConfirm = false
     @State private var showPasscodeSetup = false
     @State private var showPasscodeOptions = false
+    @State private var showAdminPanel = false
+    @State private var adminTapCount = 0
 
     private var formattedName: String {
         LocalUserStore.formattedFullName(viewModel.snapshot?.student.fullName)
@@ -201,8 +203,8 @@ struct MoreTabView: View {
                         SettingsRowLabel(
                             icon: "bell.badge.fill",
                             color: .red,
-                            title: "Уведомления",
-                            subtitle: "Оценки, отмены и MAX"
+                            title: "Уведомления и облако",
+                            subtitle: "Оценки, замены и БПЛА"
                         )
                     }
 
@@ -217,18 +219,47 @@ struct MoreTabView: View {
                             subtitle: "Снежинки и зимний вайб"
                         )
                     }
+
+                    Toggle(isOn: Binding(
+                        get: { store.uncensoredMode },
+                        set: { store.uncensoredMode = $0 }
+                    )) {
+                        SettingsRowLabel(
+                            icon: "flame.fill",
+                            color: .indigo,
+                            title: "Без цензуры",
+                            subtitle: "Дерзкие приветствия и тексты"
+                        )
+                    }
                 }
 
                 // Безопасность и сессия
                 Section("Безопасность и сессия") {
                     Toggle(
                         BiometricAuthManager.shared.biometryDisplayName + " на вход",
-                        isOn: $viewModel.faceIDEnabled
+                        isOn: Binding(
+                            get: { viewModel.faceIDEnabled },
+                            set: { newValue in
+                                if newValue {
+                                    viewModel.faceIDEnabled = true
+                                } else {
+                                    Task {
+                                        if await viewModel.verifyOwner(reason: "Отключить биометрию") {
+                                            viewModel.faceIDEnabled = false
+                                        }
+                                    }
+                                }
+                            }
+                        )
                     )
 
                     Button {
                         if store.isPasscodeEnabled {
-                            showPasscodeOptions = true
+                            Task {
+                                if await viewModel.verifyOwner(reason: "Изменить или отключить код-пароль") {
+                                    showPasscodeOptions = true
+                                }
+                            }
                         } else {
                             showPasscodeSetup = true
                         }
@@ -244,7 +275,15 @@ struct MoreTabView: View {
 
                     Button {
                         viewModel.needsManualLogin = false
-                        showTOTPSetup = true
+                        if viewModel.hasTOTPConfig {
+                            Task {
+                                if await viewModel.verifyOwner(reason: "Открыть настройки TOTP") {
+                                    showTOTPSetup = true
+                                }
+                            }
+                        } else {
+                            showTOTPSetup = true
+                        }
                     } label: {
                         HStack {
                             Text("Тихий авто-вход (TOTP)")
@@ -264,12 +303,35 @@ struct MoreTabView: View {
                         showLogoutConfirm = true
                     }
                 }
+
+                // Скрытый вход в админку: 5 тапов по версии
+                Section {
+                    HStack {
+                        Spacer()
+                        Text("holy diary · v0.2.0\(store.adminPreviewClass.map { " · Превью \($0)" } ?? "")")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .onTapGesture {
+                                adminTapCount += 1
+                                if adminTapCount >= 5 {
+                                    adminTapCount = 0
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    showAdminPanel = true
+                                }
+                            }
+                        Spacer()
+                    }
+                    .listRowBackground(Color.clear)
+                }
             }
             .scrollContentBackground(.hidden)
             .contentMargins(.bottom, 96, for: .scrollContent)
             .navigationTitle("Ещё")
             .sheet(isPresented: $showPasscodeSetup) {
                 PasscodeSetupSheet(store: store)
+            }
+            .sheet(isPresented: $showAdminPanel) {
+                AdminPanelView(store: store)
             }
             .fullScreenCover(item: $cropAvatarItem) { item in
                 AvatarCropperView(image: item.image) { croppedData in
@@ -286,8 +348,11 @@ struct MoreTabView: View {
                 Button("Отмена", role: .cancel) {}
             }
             .confirmationDialog("Выйти из аккаунта?", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
-                Button("Выйти и очистить кэш", role: .destructive) {
+                Button("Выйти (удалить сессию и TOTP)", role: .destructive) {
                     Task { await viewModel.logout() }
+                }
+                Button("Снести вообще все данные", role: .destructive) {
+                    Task { await viewModel.wipeAllData() }
                 }
                 Button("Отмена", role: .cancel) {}
             }

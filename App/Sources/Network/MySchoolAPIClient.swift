@@ -42,11 +42,39 @@ struct DiarySnapshot: Codable, Sendable {
     let homeworkStatuses: [HomeworkStatusDTO]
 }
 
+private final class SafeRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        // Не отдаём куки никуда, кроме разрешённых HTTPS-доменов Госуслуг (и сразу стопаем редирект на ESIA)
+        guard let nextURL = request.url,
+              GosuslugiCookieHelper.isAllowedGosuslugiURL(nextURL),
+              !GosuslugiCookieHelper.isEsiaURL(nextURL) else {
+            completionHandler(nil)
+            return
+        }
+
+        var safeRequest = request
+        safeRequest.setValue(nil, forHTTPHeaderField: "Cookie")
+        let cookies = KeychainManager.shared.loadCookies()
+        let header = MySchoolAPIClient.buildCookieHeader(for: nextURL, from: cookies)
+        if !header.isEmpty {
+            safeRequest.setValue(header, forHTTPHeaderField: "Cookie")
+        }
+        completionHandler(safeRequest)
+    }
+}
+
 final class MySchoolAPIClient: Sendable {
     static let shared = MySchoolAPIClient()
 
     private let baseURLString = "https://www.gosuslugi.ru"
     private let session: URLSession
+    private let redirectDelegate: SafeRedirectDelegate
     private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
     private init() {
@@ -56,7 +84,9 @@ final class MySchoolAPIClient: Sendable {
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        self.session = URLSession(configuration: config)
+        let delegate = SafeRedirectDelegate()
+        self.redirectDelegate = delegate
+        self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     }
 
     // MARK: - Core Endpoints
@@ -143,8 +173,9 @@ final class MySchoolAPIClient: Sendable {
     }
 
     func fetchHomeworkStatuses(studentId: String, intervalId: String) async throws -> [HomeworkStatusDTO] {
+        let safeId = studentId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? studentId
         let dto: CustomServicesResponseDTO = try await request(
-            path: "/api/myschool/v2/customservices/\(studentId)",
+            path: "/api/myschool/v2/customservices/\(safeId)",
             method: "GET",
             queryItems: [
                 URLQueryItem(name: "intervalId", value: intervalId),
@@ -258,7 +289,7 @@ final class MySchoolAPIClient: Sendable {
             urlRequest.setValue("application/json;charset=UTF-8", forHTTPHeaderField: "Content-Type")
         }
 
-        let cookieHeader = buildCookieHeader(for: url, from: cookies)
+        let cookieHeader = Self.buildCookieHeader(for: url, from: cookies)
         if !cookieHeader.isEmpty {
             urlRequest.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         }
@@ -267,6 +298,10 @@ final class MySchoolAPIClient: Sendable {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: urlRequest)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw MySchoolAPIError.networkError(error.localizedDescription)
         }
@@ -277,11 +312,13 @@ final class MySchoolAPIClient: Sendable {
 
         mergeResponseCookies(from: httpResponse, url: httpResponse.url ?? url)
 
-        if httpResponse.statusCode == 401 || httpResponse.statusCode == 403 {
+        if (300...399).contains(httpResponse.statusCode) ||
+           httpResponse.statusCode == 401 ||
+           httpResponse.statusCode == 403 {
             throw MySchoolAPIError.unauthorized
         }
 
-        if let finalHost = httpResponse.url?.host?.lowercased(), finalHost.contains("esia") {
+        if GosuslugiCookieHelper.isEsiaURL(httpResponse.url) {
             throw MySchoolAPIError.unauthorized
         }
 
@@ -300,20 +337,34 @@ final class MySchoolAPIClient: Sendable {
         }
     }
 
-    private func buildCookieHeader(for url: URL, from cookies: [HTTPCookie]) -> String {
-        let host = (url.host ?? "").lowercased()
+    static func buildCookieHeader(for url: URL, from cookies: [HTTPCookie]) -> String {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            return ""
+        }
+
+        let reqPath = url.path.isEmpty ? "/" : url.path
         let now = Date()
 
         let matching = cookies.filter { cookie in
             if let exp = cookie.expiresDate, exp < now {
                 return false
             }
+
             let domain = cookie.domain.lowercased()
+            let domainMatches: Bool
             if domain.hasPrefix(".") {
                 let stripped = String(domain.dropFirst())
-                return host == stripped || host.hasSuffix(domain)
+                domainMatches = host == stripped || host.hasSuffix(domain)
+            } else {
+                domainMatches = host == domain || host.hasSuffix(".\(domain)")
             }
-            return host == domain || host.hasSuffix(".\(domain)")
+            guard domainMatches else { return false }
+
+            let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
+            if cookiePath == "/" { return true }
+            let normalizedPrefix = cookiePath.hasSuffix("/") ? cookiePath : cookiePath + "/"
+            return reqPath == cookiePath || reqPath.hasPrefix(normalizedPrefix)
         }
 
         return matching
@@ -331,15 +382,7 @@ final class MySchoolAPIClient: Sendable {
 
         let incoming = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url)
         guard !incoming.isEmpty else { return }
-
-        var existing = KeychainManager.shared.loadCookies()
-        for newCookie in incoming {
-            existing.removeAll { $0.name == newCookie.name && $0.domain == newCookie.domain }
-            if !newCookie.value.isEmpty {
-                existing.append(newCookie)
-            }
-        }
-        try? KeychainManager.shared.saveCookies(existing)
+        KeychainManager.shared.mergeCookies(incoming)
     }
 
     private func weeksSinceSchoolYearStart(from date: Date) -> Int {

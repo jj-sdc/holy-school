@@ -8,16 +8,18 @@ enum BiometricAuthResult: Equatable, Sendable {
     case failed(String)
 }
 
-final class BiometricAuthManager {
+final class BiometricAuthManager: @unchecked Sendable {
     static let shared = BiometricAuthManager()
 
-    private let enabledKey = "holydiary.faceid.enabled"
+    private let legacyEnabledKey = "holydiary.faceid.enabled"
 
-    private init() {}
+    private init() {
+        migrateFromUserDefaultsIfNeeded()
+    }
 
     var isEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: enabledKey) }
-        set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
+        get { KeychainManager.shared.loadBool(for: .faceIDEnabled) ?? false }
+        set { KeychainManager.shared.saveBool(newValue, for: .faceIDEnabled) }
     }
 
     var biometryDisplayName: String {
@@ -68,6 +70,15 @@ final class BiometricAuthManager {
             }
         } catch {
             return .failed(error.localizedDescription)
+        }
+    }
+
+    private func migrateFromUserDefaultsIfNeeded() {
+        if KeychainManager.shared.loadBool(for: .faceIDEnabled) == nil,
+           UserDefaults.standard.object(forKey: legacyEnabledKey) != nil {
+            let oldValue = UserDefaults.standard.bool(forKey: legacyEnabledKey)
+            KeychainManager.shared.saveBool(oldValue, for: .faceIDEnabled)
+            UserDefaults.standard.removeObject(forKey: legacyEnabledKey)
         }
     }
 }

@@ -23,12 +23,19 @@ struct RootView: View {
         self.viewModel = viewModel
     }
 
+    private var shouldShowPrivacyCurtain: Bool {
+        scenePhase != .active
+            && viewModel.isAuthenticated
+            && !viewModel.isLocked
+            && (viewModel.faceIDEnabled || store.isPasscodeEnabled)
+    }
+
     var body: some View {
         ZStack {
             AppThemeBackgroundView(theme: theme)
 
             if store.newYearModeEnabled {
-                SnowfallOverlayView(density: 28)
+                SnowfallOverlayView(density: 24)
                     .ignoresSafeArea(edges: .bottom)
             }
 
@@ -75,7 +82,7 @@ struct RootView: View {
                     }
                 }
             } else {
-                LoginLandingView(viewModel: viewModel)
+                LoginLandingView(viewModel: viewModel, isUncensored: store.uncensoredMode)
             }
 
             if showConfetti {
@@ -89,12 +96,21 @@ struct RootView: View {
                 WelcomeGreetingOverlay(
                     firstName: LocalUserStore.firstName(from: viewModel.snapshot?.student.fullName),
                     hasRecentTwo: DiaryAnalyticsEngine.hasRecentTwo(in: viewModel.snapshot),
-                    isNewYearMode: store.newYearModeEnabled
+                    isNewYearMode: store.newYearModeEnabled,
+                    isUncensored: store.uncensoredMode
                 ) {
                     dismissWelcome()
                 }
                 .transition(.opacity)
                 .zIndex(10)
+            }
+
+            // Шторка в App Switcher, чтобы оценки не светились при сворачивании
+            if shouldShowPrivacyCurtain {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .ignoresSafeArea()
+                    .zIndex(19)
             }
 
             if viewModel.isLocked {
@@ -105,10 +121,10 @@ struct RootView: View {
         }
         .tint(theme.accentColor)
         .sheet(isPresented: $viewModel.needsManualLogin) {
-            WebLoginSheetView(viewModel: viewModel)
+            WebLoginSheetView(viewModel: viewModel, isUncensored: store.uncensoredMode)
         }
         .sheet(isPresented: $showTOTPSetup) {
-            TOTPSetupSheetView(viewModel: viewModel)
+            TOTPSetupSheetView(viewModel: viewModel, isUncensored: store.uncensoredMode)
         }
         .onAppear {
             recomputeBadge()
@@ -130,9 +146,7 @@ struct RootView: View {
         }
         .onChange(of: viewModel.isLocked) { _, locked in
             if !locked {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    triggerWelcomeIfReady()
-                }
+                triggerWelcomeIfReady()
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -179,7 +193,7 @@ struct RootView: View {
 
         welcomeDismissTask?.cancel()
         welcomeDismissTask = Task {
-            try? await Task.sleep(nanoseconds: 2_100_000_000)
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 dismissWelcome()
@@ -189,7 +203,7 @@ struct RootView: View {
 
     private func dismissWelcome() {
         welcomeDismissTask?.cancel()
-        withAnimation(.easeOut(duration: 0.28)) {
+        withAnimation(.easeOut(duration: 0.22)) {
             showWelcomeSplash = false
         }
     }
@@ -270,7 +284,7 @@ private struct AdaptiveTabBar: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, isClassic ? 8 : 8)
+        .padding(.horizontal, 8)
         .padding(.vertical, isClassic ? 4 : 6)
         .background {
             if isClassic {
@@ -344,6 +358,7 @@ private struct ConfettiBurstOverlay: View {
 
 private struct LoginLandingView: View {
     @ObservedObject var viewModel: AppViewModel
+    let isUncensored: Bool
 
     var body: some View {
         VStack(spacing: 24) {
@@ -356,11 +371,15 @@ private struct LoginLandingView: View {
             VStack(spacing: 8) {
                 Text("holy diary")
                     .font(.largeTitle.bold())
-                Text("Потому что ориг «Моя школа» — ебучий симулятор крутилки. Твои куки лежат строго в Keychain на айфоне.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
+                Text(
+                    isUncensored
+                    ? "Потому что ориг «Моя школа» — ебучий симулятор крутилки. Твои куки лежат строго в Keychain на айфоне."
+                    : "Быстрый клиент для «Моей школы». Куки и кэш шифруются и хранятся строго на устройстве."
+                )
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
             }
 
             if let error = viewModel.errorMessage {
@@ -374,14 +393,27 @@ private struct LoginLandingView: View {
             Spacer()
 
             Button {
+                viewModel.loginWithMesh = false
                 viewModel.needsManualLogin = true
             } label: {
-                Text("Войди бля в госс хуйню")
+                Text(isUncensored ? "Войди бля в Госуслуги" : "Войти через Госуслуги")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
             }
             .buttonStyle(.borderedProminent)
+            .padding(.horizontal, 24)
+
+            Button {
+                viewModel.loginWithMesh = true
+                viewModel.needsManualLogin = true
+            } label: {
+                Text("Войти через МЭШ (mos.ru)")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+            }
+            .buttonStyle(.bordered)
             .padding(.horizontal, 24)
             .padding(.bottom, 32)
         }
@@ -392,8 +424,9 @@ private struct LoginLandingView: View {
 
 private struct WebLoginSheetView: View {
     @ObservedObject var viewModel: AppViewModel
+    let isUncensored: Bool
     @Environment(\.dismiss) private var dismiss
-    @State private var webStatus = "Терпим Госуслуги, сука, ещё разок..."
+    @State private var webStatus = "Подключаюсь к Госуслугам..."
 
     var body: some View {
         NavigationStack {
@@ -405,19 +438,33 @@ private struct WebLoginSheetView: View {
                     .padding(.vertical, 6)
                     .background(Color(.secondarySystemBackground))
 
-                GosuslugiLoginWebView(
-                    onAuthenticated: {
-                        Task {
-                            await viewModel.handleWebLoginSuccess()
-                            dismiss()
+                if viewModel.loginWithMesh {
+                    MeshLoginWebView(
+                        onAuthenticated: {
+                            Task {
+                                await viewModel.handleWebLoginSuccess()
+                                dismiss()
+                            }
+                        },
+                        onStatusChange: { status in
+                            webStatus = status
                         }
-                    },
-                    onStatusChange: { status in
-                        webStatus = status
-                    }
-                )
-            }
-            .navigationTitle("Вход (не сдохни)")
+                    )
+                } else {
+                    GosuslugiLoginWebView(
+                        onAuthenticated: {
+                            Task {
+                                await viewModel.handleWebLoginSuccess()
+                                dismiss()
+                            }
+                        },
+                        onStatusChange: { status in
+                            webStatus = status
+                        }
+                    )
+                }
+                
+            .navigationTitle(isUncensored ? "Вход (терпим)" : "Вход через Госуслуги")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -430,30 +477,62 @@ private struct WebLoginSheetView: View {
     }
 }
 
-// MARK: - TOTP Auto-Login Setup Sheet
+// MARK: - TOTP Auto-Login Setup Sheet (с QR-сканером и скрытым ключом)
 
 private struct TOTPSetupSheetView: View {
     @ObservedObject var viewModel: AppViewModel
+    let isUncensored: Bool
     @Environment(\.dismiss) private var dismiss
 
     @State private var login: String = KeychainManager.shared.loadString(for: .gosuslugiLogin) ?? ""
     @State private var password: String = KeychainManager.shared.loadString(for: .gosuslugiPassword) ?? ""
     @State private var secret: String = KeychainManager.shared.loadString(for: .totpSecret) ?? ""
+    @State private var revealSecret = false
+    @State private var showQRScanner = false
     @State private var localError: String?
 
     var body: some View {
         NavigationStack {
             Form {
-                Section(footer: Text("Строго в Keychain. Чтобы эта контора больше не выкидывала тебя посреди урока, когда у них опять отвалится жопа.")) {
+                Section(
+                    footer: Text(
+                        isUncensored
+                        ? "Строго в Keychain. Чтобы эта контора больше не выкидывала тебя посреди урока."
+                        : "Данные хранятся строго в Keychain устройства и используются только для автоматического обновления сессии Госуслуг."
+                    )
+                ) {
                     TextField("Логин Госуслуг (телефон/почта)", text: $login)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
                     SecureField("Пароль Госуслуг", text: $password)
 
-                    TextField("Base32 TOTP-ключ или otpauth://", text: $secret)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
+                    HStack {
+                        if revealSecret {
+                            TextField("Base32 TOTP-ключ или otpauth://", text: $secret)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                        } else {
+                            SecureField("Base32 TOTP-ключ или otpauth://", text: $secret)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                        }
+
+                        Button {
+                            revealSecret.toggle()
+                        } label: {
+                            Image(systemName: revealSecret ? "eye.slash" : "eye")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        showQRScanner = true
+                    } label: {
+                        Label("Сканировать QR (камера или скрин)", systemImage: "qrcode.viewfinder")
+                            .fontWeight(.semibold)
+                    }
                 }
 
                 if !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -466,7 +545,7 @@ private struct TOTPSetupSheetView: View {
                                         .font(.title2.monospacedDigit().bold())
                                     Spacer()
                                     Text("\(left) сек")
-                                        .font(.subheadline)
+                                        .font(.subheadline.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                 }
                             } else {
@@ -516,6 +595,11 @@ private struct TOTPSetupSheetView: View {
                         }
                     }
                     .disabled(login.isEmpty || password.isEmpty || secret.isEmpty)
+                }
+            }
+            .sheet(isPresented: $showQRScanner) {
+                TOTPQRScannerView { scanned in
+                    secret = scanned
                 }
             }
         }

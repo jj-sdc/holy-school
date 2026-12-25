@@ -8,6 +8,9 @@ struct AppearanceSettingsView: View {
 
     @State private var wallpaperPickerItem: PhotosPickerItem?
     @State private var showResetConfirm = false
+    @State private var showImportAlert = false
+    @State private var importCodeInput = ""
+    @State private var shareFeedback: String?
 
     private var allSubjects: [String] {
         let base = [
@@ -96,6 +99,14 @@ struct AppearanceSettingsView: View {
                     }
 
                     if theme.wallpaperImage != nil {
+                        Button {
+                            withAnimation(.snappy) {
+                                theme.applyColorsFromWallpaper()
+                            }
+                        } label: {
+                            Label("Авто-цвета из обоев (как в ТГ)", systemImage: "wand.and.stars")
+                        }
+
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text("Блюр")
@@ -212,6 +223,33 @@ struct AppearanceSettingsView: View {
                 }
             }
 
+            // Поделиться темой (как в ТГ)
+            Section(
+                header: Text("Обмен темами"),
+                footer: Text("Скинь код другу — он вставит его сюда и получит точно такую же тему.")
+            ) {
+                Button {
+                    UIPasteboard.general.string = theme.exportThemeCode()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    shareFeedback = "Код темы скопирован в буфер"
+                } label: {
+                    Label("Скопировать код моей темы", systemImage: "doc.on.doc")
+                }
+
+                Button {
+                    importCodeInput = UIPasteboard.general.string ?? ""
+                    showImportAlert = true
+                } label: {
+                    Label("Импортировать тему по коду", systemImage: "square.and.arrow.down")
+                }
+
+                if let shareFeedback {
+                    Text(shareFeedback)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             // Сброс
             Section {
                 Button("Сбросить внешку по умолчанию", role: .destructive) {
@@ -225,10 +263,21 @@ struct AppearanceSettingsView: View {
             guard let newItem else { return }
             Task {
                 if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    theme.saveWallpaper(data)
+                    theme.saveWallpaper(data, autoTheme: true)
                 }
                 wallpaperPickerItem = nil
             }
+        }
+        .alert("Импорт темы", isPresented: $showImportAlert) {
+            TextField("holydiary-theme:...", text: $importCodeInput)
+            Button("Применить") {
+                if theme.importThemeCode(importCodeInput) {
+                    shareFeedback = "Тема применена!"
+                } else {
+                    shareFeedback = "Кривой код темы"
+                }
+            }
+            Button("Отмена", role: .cancel) {}
         }
         .confirmationDialog("Сбросить тему?", isPresented: $showResetConfirm, titleVisibility: .visible) {
             Button("Сбросить всё", role: .destructive) {

@@ -20,6 +20,7 @@ private struct HomeworkDayGroup: Identifiable {
 struct HomeworkTabView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var store: LocalUserStore
+    @ObservedObject private var theme = ThemeManager.shared
 
     @State private var filter: HomeworkFilter = .active
     @State private var searchText: String = ""
@@ -110,14 +111,7 @@ struct HomeworkTabView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color(.secondarySystemGroupedBackground))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                )
+                .themedCard(theme)
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
 
@@ -129,7 +123,8 @@ struct HomeworkTabView: View {
                                     title: mode.rawValue,
                                     count: count(for: mode),
                                     isSelected: filter == mode,
-                                    isWarning: mode == .overdue
+                                    isWarning: mode == .overdue,
+                                    theme: theme
                                 ) {
                                     withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
                                         filter = mode
@@ -200,7 +195,8 @@ struct HomeworkTabView: View {
                             .font(.system(size: 38))
                             .foregroundStyle(emptyColor(for: mode))
                         Text(emptyTitle(for: mode))
-                            .font(.system(.headline, design: .rounded, weight: .bold))
+                            .font(.system(.headline, design: theme.fontDesign, weight: .bold))
+                            .foregroundStyle(theme.primaryTextColor)
                         Text(emptySubtitle(for: mode))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -209,14 +205,7 @@ struct HomeworkTabView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 56)
                     .padding(.horizontal, 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .fill(Color(.secondarySystemGroupedBackground))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                    )
+                    .themedCard(theme)
                     .padding(.horizontal, 16)
                 } else {
                     LazyVStack(alignment: .leading, spacing: 24) {
@@ -229,7 +218,7 @@ struct HomeworkTabView: View {
                                             .foregroundStyle(.red)
                                     }
                                     Text(group.title)
-                                        .font(.system(.subheadline, design: .rounded, weight: .bold))
+                                        .font(.system(.subheadline, design: theme.fontDesign, weight: .bold))
                                         .foregroundStyle(group.isOverdueGroup ? Color.red : Color.secondary)
 
                                     Spacer()
@@ -243,11 +232,12 @@ struct HomeworkTabView: View {
                                 }
                                 .padding(.horizontal, 4)
 
-                                VStack(spacing: 10) {
+                                VStack(spacing: theme.listSpacing) {
                                     ForEach(group.items) { item in
                                         HomeworkCardView(
                                             item: item,
                                             isCopied: copiedId == item.id,
+                                            theme: theme,
                                             onToggle: {
                                                 store.toggleHomework(
                                                     id: item.id,
@@ -356,17 +346,18 @@ private struct FilterChip: View {
     let count: Int
     let isSelected: Bool
     let isWarning: Bool
+    @ObservedObject var theme: ThemeManager
     let action: () -> Void
 
     private var activeTint: Color {
-        isWarning ? .red : Color.accentColor
+        isWarning ? .red : theme.accentColor
     }
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Text(title)
-                    .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                    .font(.system(.subheadline, design: theme.fontDesign, weight: .semibold))
 
                 if count > 0 {
                     Text("\(count)")
@@ -382,14 +373,19 @@ private struct FilterChip: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
-            .background(
-                Capsule()
-                    .fill(isSelected ? activeTint : Color(.secondarySystemGroupedBackground))
-            )
-            .foregroundStyle(isSelected ? Color.white : Color.primary)
+            .background {
+                if isSelected {
+                    Capsule().fill(activeTint)
+                } else if theme.config.cardStyle == .glass {
+                    Capsule().fill(.ultraThinMaterial)
+                } else {
+                    Capsule().fill(Color(.secondarySystemGroupedBackground))
+                }
+            }
+            .foregroundStyle(isSelected ? Color.white : theme.primaryTextColor)
             .overlay(
                 Capsule()
-                    .strokeBorder(isSelected ? Color.clear : Color.primary.opacity(0.07), lineWidth: 1)
+                    .strokeBorder(isSelected ? Color.clear : Color.primary.opacity(0.08), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -401,6 +397,7 @@ private struct FilterChip: View {
 private struct HomeworkCardView: View {
     let item: HomeworkItem
     let isCopied: Bool
+    @ObservedObject var theme: ThemeManager
     let onToggle: () -> Void
     let onCopyAI: () -> Void
 
@@ -425,13 +422,13 @@ private struct HomeworkCardView: View {
 
                 VStack(alignment: .leading, spacing: 5) {
                     Text(item.subjectTitle)
-                        .font(.system(.headline, design: .rounded, weight: .bold))
-                        .foregroundStyle(item.isCompleted ? Color.secondary : Color.primary)
+                        .font(.system(.headline, design: theme.fontDesign, weight: .bold))
+                        .foregroundStyle(item.isCompleted ? Color.secondary : theme.primaryTextColor)
 
                     Text(item.cleanDescription)
                         .font(.subheadline)
                         .strikethrough(item.isCompleted)
-                        .foregroundStyle(item.isCompleted ? Color.secondary : Color.primary.opacity(0.9))
+                        .foregroundStyle(item.isCompleted ? Color.secondary : theme.primaryTextColor.opacity(0.9))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -442,13 +439,13 @@ private struct HomeworkCardView: View {
             if !uniqueMaterials.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(uniqueMaterials.enumerated()), id: \.offset) { _, mat in
-                        if let link = mat.link, let url = URL(string: link) {
+                        if let link = mat.link, let url = URL(string: link), url.isSafeWebURL {
                             Link(destination: url) {
                                 Label(mat.name ?? "Файл", systemImage: "paperclip")
                                     .font(.caption.weight(.medium))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
-                                    .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .background(theme.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                         } else if let name = mat.name {
                             Label(name, systemImage: "paperclip")
@@ -472,22 +469,15 @@ private struct HomeworkCardView: View {
                     .padding(.vertical, 6)
                     .background(
                         Capsule()
-                            .fill(isCopied ? Color.green.opacity(0.16) : Color.accentColor.opacity(0.12))
+                            .fill(isCopied ? Color.green.opacity(0.16) : theme.accentColor.opacity(0.14))
                     )
-                    .foregroundStyle(isCopied ? Color.green : Color.accentColor)
+                    .foregroundStyle(isCopied ? Color.green : theme.accentColor)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-        )
+        .padding(theme.cardPadding)
+        .themedCard(theme)
         .opacity(item.isCompleted ? 0.62 : 1.0)
     }
 }

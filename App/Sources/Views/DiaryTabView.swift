@@ -75,6 +75,28 @@ struct DiaryTabView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    if let previewClass = store.adminPreviewClass {
+                        HStack(spacing: 8) {
+                            Image(systemName: "eye.fill")
+                                .font(.caption.bold())
+                            Text("Превью класса: \(previewClass)")
+                                .font(.caption.weight(.bold))
+                            Spacer()
+                            Button {
+                                store.adminPreviewClass = nil
+                                Task { await NotificationManager.shared.syncCloudEvents(store: store) }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.subheadline)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Color.purple.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+
                     WeekStripCard(
                         selectedDate: selectedDate,
                         weekDates: weekDates,
@@ -85,7 +107,11 @@ struct DiaryTabView: View {
                     )
 
                     if let error = viewModel.errorMessage {
-                        CompactErrorBanner(message: error, theme: theme)
+                        CompactErrorBanner(
+                            message: error,
+                            isUncensored: store.uncensoredMode,
+                            theme: theme
+                        )
                     }
 
                     Group {
@@ -152,7 +178,10 @@ struct DiaryTabView: View {
                             Button("Сегодня") {
                                 selectDate(Date())
                             }
-                            .font(.subheadline.weight(.semibold))
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(theme.accentColor.opacity(0.14), in: Capsule())
                         }
                     }
                 }
@@ -179,6 +208,9 @@ struct DiaryTabView: View {
             }
             .onChange(of: viewModel.snapshot?.fetchedAt) { _, _ in
                 recomputeDayKeys()
+                recomputeSchedule()
+            }
+            .onChange(of: notifications.cloudLessonEvents) { _, _ in
                 recomputeSchedule()
             }
             .onReceive(store.objectWillChange) { _ in
@@ -246,7 +278,7 @@ struct DiaryTabView: View {
             let timerState = isTodaySelected ? DiaryAnalyticsEngine.timerState(for: items, now: now) : .noLessonsToday
 
             LazyVStack(spacing: theme.listSpacing) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                ForEach(items) { item in
                     if isTodaySelected {
                         if case .inBreak(let next, let startsAt, _) = timerState, next.id == item.id {
                             LiveBreakPill(
@@ -278,8 +310,6 @@ struct DiaryTabView: View {
                             theme: theme,
                             now: now,
                             isToday: isTodaySelected,
-                            isNewYearMode: store.newYearModeEnabled,
-                            snowSeed: idx + 1,
                             cloudEvent: notifications.lessonEvent(for: selectedDate, subject: item.subjectTitle)
                         )
                     }
@@ -391,7 +421,7 @@ private struct WeekStripCard: View {
     }
 }
 
-// MARK: - Live Break Pill
+// MARK: - Live Break Pill (стабильный, не дёргается)
 
 private struct LiveBreakPill: View {
     let title: String
@@ -417,6 +447,7 @@ private struct LiveBreakPill: View {
                 Text("через \(text)")
                     .font(.caption.monospacedDigit().weight(.bold))
                     .foregroundStyle(tint)
+                    .transaction { $0.animation = nil }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -432,14 +463,24 @@ private struct LiveBreakPill: View {
 
 private struct CompactErrorBanner: View {
     let message: String
+    let isUncensored: Bool
     @ObservedObject var theme: ThemeManager
+
+    private var displayMessage: String {
+        if message.contains("timed out") {
+            return isUncensored
+                ? "Госуслуги снова сдохли нахуй (проверь Direct в VPN)"
+                : "Госуслуги не отвечают (проверь VPN / сеть)"
+        }
+        return message
+    }
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "wifi.exclamationmark")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.orange)
-            Text(message.contains("timed out") ? "Госуслуги снова сдохли нахуй (проверь Direct в VPN)" : message)
+            Text(displayMessage)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -459,8 +500,6 @@ private struct LessonRowCard: View {
     @ObservedObject var theme: ThemeManager
     let now: Date
     let isToday: Bool
-    let isNewYearMode: Bool
-    let snowSeed: Int
     var cloudEvent: SchoolEventDTO? = nil
 
     private var isActiveNow: Bool {
@@ -518,20 +557,25 @@ private struct LessonRowCard: View {
                     HStack(alignment: .center, spacing: 6) {
                         Text(displayTitle)
                             .font(.system(.headline, design: theme.fontDesign, weight: .bold))
-                            .strikethrough(item.lesson.isCancelled, color: .red)
+                            .strikethrough(item.lesson.isCancelled || cloudEvent?.eventType == "lesson_cancel", color: .red)
                             .foregroundStyle(item.lesson.isCancelled ? Color.secondary : theme.primaryTextColor)
                             .lineLimit(1)
 
                         if let room = item.resolvedRoom {
+                            let isChangedRoom = (cloudEvent?.newRoom?.isEmpty == false)
                             Text(room)
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
                                 .background(
                                     Capsule()
-                                        .fill(isActiveNow ? theme.accentColor.opacity(0.16) : Color(.tertiarySystemFill))
+                                        .fill(
+                                            isChangedRoom
+                                            ? Color.orange.opacity(0.2)
+                                            : (isActiveNow ? theme.accentColor.opacity(0.16) : Color(.tertiarySystemFill))
+                                        )
                                 )
-                                .foregroundStyle(isActiveNow ? theme.accentColor : Color.secondary)
+                                .foregroundStyle(isChangedRoom ? Color.orange : (isActiveNow ? theme.accentColor : Color.secondary))
                         }
                     }
 
@@ -598,24 +642,26 @@ private struct LessonRowCard: View {
                     }
                 }
             }
+
             if let cloudEvent {
                 let isCancel = cloudEvent.eventType == "lesson_cancel"
+                let tint: Color = isCancel ? .red : (cloudEvent.eventType == "room_change" ? .blue : .orange)
+                let icon = isCancel ? "xmark.octagon.fill" : (cloudEvent.eventType == "room_change" ? "door.left.hand.open" : "arrow.triangle.2.circlepath")
+
                 HStack(spacing: 6) {
-                    Image(systemName: isCancel ? "xmark.octagon.fill" : "arrow.triangle.2.circlepath")
+                    Image(systemName: icon)
                         .font(.caption2)
                     Text(cloudEvent.body?.isEmpty == false ? (cloudEvent.body ?? cloudEvent.title) : cloudEvent.title)
                         .font(.caption2.weight(.semibold))
                         .lineLimit(2)
                     Spacer()
                 }
-                .foregroundStyle(isCancel ? Color.red : Color.orange)
+                .foregroundStyle(tint)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(
-                    (isCancel ? Color.red : Color.orange).opacity(0.1),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
+                .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
+
             if isActiveNow, let start = item.startDate, let end = item.endDate {
                 LiveActiveLessonProgressBar(start: start, end: end, tint: theme.progressColor)
             }
@@ -626,14 +672,7 @@ private struct LessonRowCard: View {
             strokeColor: isActiveNow ? theme.accentColor.opacity(0.75) : nil,
             lineWidth: isActiveNow ? 1.5 : 1
         )
-        .opacity(item.lesson.isCancelled ? 0.55 : (isFinished ? 0.48 : 1.0))
-        .overlay {
-            if isFinished && isNewYearMode {
-                SnowfallOverlayView(density: 4, seedOffset: snowSeed)
-                    .opacity(0.6)
-                    .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius, style: .continuous))
-            }
-        }
+        .opacity(item.lesson.isCancelled ? 0.55 : (isFinished ? 0.52 : 1.0))
     }
 
     private var badgeBackground: Color {
@@ -679,6 +718,7 @@ private struct LiveActiveLessonProgressBar: View {
                         .font(.caption2.monospacedDigit().weight(.bold))
                         .foregroundStyle(tint)
                 }
+                .transaction { $0.animation = nil }
 
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {

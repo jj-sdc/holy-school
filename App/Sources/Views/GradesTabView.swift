@@ -11,6 +11,7 @@ private enum GradesSectionMode: String, CaseIterable, Identifiable {
 struct GradesTabView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var store: LocalUserStore
+    @ObservedObject private var theme = ThemeManager.shared
 
     @State private var mode: GradesSectionMode = .grades
     @State private var selectedPeriodTag: String = "ALL"
@@ -120,7 +121,7 @@ struct GradesTabView: View {
                 }
             }
             .sheet(item: $selectedSubject) { summary in
-                SubjectCalculatorSheet(summary: summary, store: store)
+                SubjectCalculatorSheet(summary: summary, store: store, theme: theme)
             }
         }
     }
@@ -168,7 +169,8 @@ struct GradesTabView: View {
                             let key = periodKey(period)
                             PeriodChipButton(
                                 title: shortPeriodLabel(period),
-                                isSelected: selectedPeriodTag == key
+                                isSelected: selectedPeriodTag == key,
+                                theme: theme
                             ) {
                                 withAnimation(.snappy) {
                                     selectedPeriodTag = key
@@ -178,7 +180,8 @@ struct GradesTabView: View {
 
                         PeriodChipButton(
                             title: "За год",
-                            isSelected: selectedPeriodTag == "ALL"
+                            isSelected: selectedPeriodTag == "ALL",
+                            theme: theme
                         ) {
                             withAnimation(.snappy) {
                                 selectedPeriodTag = "ALL"
@@ -196,8 +199,8 @@ struct GradesTabView: View {
                         .foregroundStyle(.secondary)
                     if let gpa = overallGPA {
                         Text(String(format: "%.2f", gpa))
-                            .font(.system(size: 34, weight: .bold, design: .rounded))
-                            .foregroundStyle(store.gradeThresholds.color(for: gpa))
+                            .font(.system(size: 34, weight: .bold, design: theme.fontDesign))
+                            .foregroundStyle(theme.gradeColor(for: gpa, thresholds: store.gradeThresholds))
                     } else {
                         Text("—")
                             .font(.title.bold())
@@ -217,14 +220,7 @@ struct GradesTabView: View {
                 }
             }
             .padding(16)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-            )
+            .themedCard(theme)
             .padding(.horizontal, 16)
 
             if cachedSummaries.isEmpty {
@@ -233,7 +229,8 @@ struct GradesTabView: View {
                         .font(.largeTitle)
                         .foregroundStyle(.secondary)
                     Text("Оценок за этот период нет")
-                        .font(.system(.headline, design: .rounded, weight: .bold))
+                        .font(.system(.headline, design: theme.fontDesign, weight: .bold))
+                        .foregroundStyle(theme.primaryTextColor)
                     Text("Потяни экран вниз, чтобы подгрузить все четверти с 1 сентября.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -242,24 +239,18 @@ struct GradesTabView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 48)
                 .padding(.horizontal, 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Color(.secondarySystemGroupedBackground))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                )
+                .themedCard(theme)
                 .padding(.horizontal, 16)
             } else {
-                LazyVStack(spacing: 10) {
+                LazyVStack(spacing: theme.listSpacing) {
                     ForEach(cachedSummaries) { summary in
                         Button {
                             selectedSubject = summary
                         } label: {
                             SubjectGradeCard(
                                 summary: summary,
-                                thresholds: store.gradeThresholds
+                                thresholds: store.gradeThresholds,
+                                theme: theme
                             )
                         }
                         .buttonStyle(.plain)
@@ -297,8 +288,8 @@ struct GradesTabView: View {
                 } label: {
                     VStack(spacing: 2) {
                         Text(radarDayTitle(radarDate))
-                            .font(.system(.subheadline, design: .rounded, weight: .bold))
-                            .foregroundStyle(.primary)
+                            .font(.system(.subheadline, design: theme.fontDesign, weight: .bold))
+                            .foregroundStyle(theme.primaryTextColor)
                         if !cachedRadarItems.isEmpty {
                             Text(
                                 highRiskCount > 0
@@ -327,14 +318,7 @@ struct GradesTabView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color(.secondarySystemGroupedBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-            )
+            .themedCard(theme)
             .padding(.horizontal, 16)
 
             if cachedRadarItems.isEmpty {
@@ -343,7 +327,8 @@ struct GradesTabView: View {
                         .font(.system(size: 34))
                         .foregroundStyle(.orange.opacity(0.85))
                     Text("На этот день уроков нет")
-                        .font(.system(.headline, design: .rounded, weight: .bold))
+                        .font(.system(.headline, design: theme.fontDesign, weight: .bold))
+                        .foregroundStyle(theme.primaryTextColor)
                     Text("Переключи день стрелками сверху.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -362,19 +347,12 @@ struct GradesTabView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 44)
                 .padding(.horizontal, 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Color(.secondarySystemGroupedBackground))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                )
+                .themedCard(theme)
                 .padding(.horizontal, 16)
             } else {
-                LazyVStack(spacing: 10) {
+                LazyVStack(spacing: theme.listSpacing) {
                     ForEach(cachedRadarItems) { item in
-                        AskRadarCard(item: item)
+                        AskRadarCard(item: item, theme: theme)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -431,23 +409,29 @@ struct GradesTabView: View {
 private struct PeriodChipButton: View {
     let title: String
     let isSelected: Bool
+    @ObservedObject var theme: ThemeManager
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                .font(.system(.subheadline, design: theme.fontDesign, weight: .semibold))
                 .lineLimit(1)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(
-                    Capsule()
-                        .fill(isSelected ? Color.accentColor : Color(.secondarySystemGroupedBackground))
-                )
-                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .background {
+                    if isSelected {
+                        Capsule().fill(theme.accentColor)
+                    } else if theme.config.cardStyle == .glass {
+                        Capsule().fill(.ultraThinMaterial)
+                    } else {
+                        Capsule().fill(Color(.secondarySystemGroupedBackground))
+                    }
+                }
+                .foregroundStyle(isSelected ? Color.white : theme.primaryTextColor)
                 .overlay(
                     Capsule()
-                        .strokeBorder(isSelected ? Color.clear : Color.primary.opacity(0.07), lineWidth: 1)
+                        .strokeBorder(isSelected ? Color.clear : Color.primary.opacity(0.08), lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)
@@ -459,6 +443,7 @@ private struct PeriodChipButton: View {
 private struct SubjectGradeCard: View {
     let summary: SubjectGradeSummary
     let thresholds: GradeThresholds
+    @ObservedObject var theme: ThemeManager
 
     private var isUnattested: Bool {
         summary.missingMarksForAttestation != nil
@@ -468,7 +453,8 @@ private struct SubjectGradeCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(summary.subjectName)
-                    .font(.system(.headline, design: .rounded, weight: .bold))
+                    .font(.system(.headline, design: theme.fontDesign, weight: .bold))
+                    .foregroundStyle(theme.primaryTextColor)
                     .lineLimit(1)
 
                 Spacer()
@@ -478,8 +464,8 @@ private struct SubjectGradeCard: View {
                         .font(.caption2.bold())
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.14), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
+                        .background(theme.accentColor.opacity(0.14), in: Capsule())
+                        .foregroundStyle(theme.accentColor)
                 } else if isUnattested {
                     Text("Неаттестация")
                         .font(.caption2.bold())
@@ -491,8 +477,8 @@ private struct SubjectGradeCard: View {
 
                 if let avg = summary.weightedAverage {
                     Text(String(format: "%.2f", avg))
-                        .font(.system(.title3, design: .rounded, weight: .bold).monospacedDigit())
-                        .foregroundStyle(thresholds.color(for: avg))
+                        .font(.system(.title3, design: theme.fontDesign, weight: .bold).monospacedDigit())
+                        .foregroundStyle(theme.gradeColor(for: avg, thresholds: thresholds))
                 } else {
                     Text("—")
                         .font(.title3.bold())
@@ -545,21 +531,11 @@ private struct SubjectGradeCard: View {
 
                 Label("Калькулятор", systemImage: "plusminus")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(theme.accentColor)
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(
-                    isUnattested ? Color.red.opacity(0.35) : Color.primary.opacity(0.06),
-                    lineWidth: 1
-                )
-        )
+        .padding(theme.cardPadding)
+        .themedCard(theme, strokeColor: isUnattested ? Color.red.opacity(0.35) : nil)
     }
 }
 
@@ -567,19 +543,21 @@ private struct SubjectGradeCard: View {
 
 private struct AskRadarCard: View {
     let item: AskRadarItem
+    @ObservedObject var theme: ThemeManager
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .center, spacing: 10) {
                 Text("\(item.lessonNumber)")
-                    .font(.system(.subheadline, design: .rounded, weight: .bold))
+                    .font(.system(.subheadline, design: theme.fontDesign, weight: .bold))
                     .frame(width: 30, height: 30)
                     .background(item.level.color.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .foregroundStyle(item.level.color)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.subjectName)
-                        .font(.system(.headline, design: .rounded, weight: .bold))
+                        .font(.system(.headline, design: theme.fontDesign, weight: .bold))
+                        .foregroundStyle(theme.primaryTextColor)
                         .lineLimit(1)
 
                     HStack(spacing: 6) {
@@ -601,7 +579,7 @@ private struct AskRadarCard: View {
 
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("\(item.score)%")
-                        .font(.system(.title3, design: .rounded, weight: .bold).monospacedDigit())
+                        .font(.system(.title3, design: theme.fontDesign, weight: .bold).monospacedDigit())
                         .foregroundStyle(item.level.color)
                     Text(item.level.title)
                         .font(.caption2.bold())
@@ -616,18 +594,8 @@ private struct AskRadarCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(
-                    item.level == .high ? Color.red.opacity(0.35) : Color.primary.opacity(0.06),
-                    lineWidth: 1
-                )
-        )
+        .padding(theme.cardPadding)
+        .themedCard(theme, strokeColor: item.level == .high ? Color.red.opacity(0.35) : nil)
     }
 }
 
@@ -636,6 +604,7 @@ private struct AskRadarCard: View {
 private struct SubjectCalculatorSheet: View {
     let summary: SubjectGradeSummary
     @ObservedObject var store: LocalUserStore
+    @ObservedObject var theme: ThemeManager
 
     @Environment(\.dismiss) private var dismiss
     @State private var simulated: [SimulatedMark] = []
@@ -688,7 +657,7 @@ private struct SubjectCalculatorSheet: View {
                             if let cur = currentAvg {
                                 Text(String(format: "%.2f", cur))
                                     .font(.title2.bold().monospacedDigit())
-                                    .foregroundStyle(thresholds.color(for: cur))
+                                    .foregroundStyle(theme.gradeColor(for: cur, thresholds: thresholds))
                             } else {
                                 Text("—").font(.title2.bold())
                             }
@@ -709,7 +678,7 @@ private struct SubjectCalculatorSheet: View {
                                 if let sim = simulatedAvg {
                                     Text(String(format: "%.2f", sim))
                                         .font(.title.bold().monospacedDigit())
-                                        .foregroundStyle(thresholds.color(for: sim))
+                                        .foregroundStyle(theme.gradeColor(for: sim, thresholds: thresholds))
                                 }
                             }
                         }
@@ -727,6 +696,7 @@ private struct SubjectCalculatorSheet: View {
 
                     HStack(spacing: 10) {
                         ForEach([5, 4, 3, 2], id: \.self) { value in
+                            let c = theme.gradeColor(for: value)
                             Button {
                                 simulated.append(SimulatedMark(value: value, weight: selectedWeight))
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -735,11 +705,8 @@ private struct SubjectCalculatorSheet: View {
                                     .font(.headline.bold())
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
-                                    .background(
-                                        thresholds.color(for: value).opacity(0.16),
-                                        in: RoundedRectangle(cornerRadius: 10)
-                                    )
-                                    .foregroundStyle(thresholds.color(for: value))
+                                    .background(c.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
+                                    .foregroundStyle(c)
                             }
                             .buttonStyle(.plain)
                         }
@@ -749,6 +716,7 @@ private struct SubjectCalculatorSheet: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(simulated) { item in
+                                    let c = theme.gradeColor(for: item.value)
                                     Button {
                                         simulated.removeAll { $0.id == item.id }
                                     } label: {
@@ -764,11 +732,8 @@ private struct SubjectCalculatorSheet: View {
                                         }
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 5)
-                                        .background(
-                                            thresholds.color(for: item.value).opacity(0.18),
-                                            in: Capsule()
-                                        )
-                                        .foregroundStyle(thresholds.color(for: item.value))
+                                        .background(c.opacity(0.18), in: Capsule())
+                                        .foregroundStyle(c)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -789,7 +754,7 @@ private struct SubjectCalculatorSheet: View {
                             HStack {
                                 Text("До \(advice.targetGrade)")
                                     .font(.subheadline.bold())
-                                    .foregroundStyle(thresholds.color(for: advice.targetGrade))
+                                    .foregroundStyle(theme.gradeColor(for: advice.targetGrade))
                                 Text(String(format: "(≥%.2f)", advice.targetThreshold))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)

@@ -9,7 +9,9 @@ struct SchoolEventDTO: Codable, Identifiable, Hashable, Sendable {
     let title: String
     let body: String?
     let targetDate: String?
+    let targetClass: String?
     let subjectName: String?
+    let newRoom: String?
     let isActive: Bool?
 
     enum CodingKeys: String, CodingKey {
@@ -19,8 +21,20 @@ struct SchoolEventDTO: Codable, Identifiable, Hashable, Sendable {
         case title
         case body
         case targetDate = "target_date"
+        case targetClass = "target_class"
         case subjectName = "subject_name"
+        case newRoom = "new_room"
         case isActive = "is_active"
+    }
+}
+
+private struct SchoolCabinetRowDTO: Codable {
+    let className: String
+    let rooms: [String: String]
+
+    enum CodingKeys: String, CodingKey {
+        case className = "class_name"
+        case rooms
     }
 }
 
@@ -63,12 +77,22 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         store: LocalUserStore
     ) {
         guard let old else { return }
+        let hideDetails = BiometricAuthManager.shared.isEnabled || store.isPasscodeEnabled
 
         if store.notifyNewMarks {
             let oldIds = Set(old.marks.map(\.stableId))
             let added = new.marks.filter { !oldIds.contains($0.stableId) }
 
             for mark in added.prefix(5) {
+                if hideDetails {
+                    sendLocal(
+                        id: "mark_\(mark.stableId)",
+                        title: "holy diary",
+                        body: "Появилась новая оценка — открой дневник"
+                    )
+                    continue
+                }
+
                 let subject = mark.subjectName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Предмет"
                 let val = mark.markValue1?.value ?? "?"
                 let work = mark.workTypeDescription ?? mark.comment ?? ""
@@ -108,7 +132,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         }
     }
 
-    // MARK: - Supabase Cloud Sync (MAX bot events)
+    // MARK: - Supabase Cloud Sync (Events + Cabinets)
 
     @discardableResult
     func syncCloudEvents(store: LocalUserStore, manualCheck: Bool = false) async -> String {
@@ -118,19 +142,23 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         let apiKey = store.supabaseAnonKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !baseURL.isEmpty, !apiKey.isEmpty else {
-            return "Вставь ключ Supabase выше"
+            return "Укажи URL и ключ Supabase"
         }
 
-        guard let url = URL(string: "\(baseURL)/rest/v1/school_events?is_active=eq.true&order=id.desc&limit=25") else {
-            return "Кривой URL Supabase"
+        guard baseURL.lowercased().hasPrefix("https://"),
+              let eventsURL = URL(string: "\(baseURL)/rest/v1/school_events?is_active=eq.true&order=id.desc&limit=40") else {
+            return "URL Supabase должен начинаться с https://"
         }
 
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: eventsURL)
         req.timeoutInterval = 12
         req.setValue(apiKey, forHTTPHeaderField: "apikey")
         if apiKey.hasPrefix("eyJ") {
             req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
+
+        // Параллельно подтягиваем кабинеты
+        Task { await syncCabinets(baseURL: baseURL, apiKey: apiKey, store: store) }
 
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
@@ -141,39 +169,71 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
                 return "Ошибка Supabase: HTTP \(http.statusCode)"
             }
 
-            let events = try JSONDecoder().decode([SchoolEventDTO].self, from: data)
+            let allEvents = try JSONDecoder().decode([SchoolEventDTO].self, from: data)
+            let myClass = store.effectiveClassName
 
-            // Актуальный статус БПЛА
-            if let latestUAV = events.first(where: { $0.eventType == "uav_alert" || $0.eventType == "uav_clear" }) {
+            // Актуальный статус БПЛА (общий для всей школы)
+            if let latestUAV = allEvents.first(where: { $0.eventType == "uav_alert" || $0.eventType == "uav_clear" }) {
                 activeUAVAlert = (latestUAV.eventType == "uav_alert") ? latestUAV : nil
             } else {
                 activeUAVAlert = nil
             }
 
-            // Отмены и замены уроков из MAX
-            cloudLessonEvents = events.filter {
-                $0.eventType == "lesson_cancel" || $0.eventType == "lesson_replace"
+            // Отмены, замены и смены кабинетов для нашего класса (или ALL)
+            let relevantEvents = allEvents.filter { ev in
+                let tc = (ev.targetClass ?? "ALL").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if tc.isEmpty || tc == "ALL" { return true }
+                return !myClass.isEmpty && tc == myClass
+            }
+
+            cloudLessonEvents = relevantEvents.filter {
+                $0.eventType == "lesson_cancel" ||
+                $0.eventType == "lesson_replace" ||
+                $0.eventType == "room_change"
             }
 
             // Локальные пуши по новым событиям
             let lastSeenId = UserDefaults.standard.integer(forKey: lastEventIdKey)
-            if let maxId = events.map(\.id).max() {
+            if let maxId = relevantEvents.map(\.id).max() {
                 if maxId > lastSeenId {
                     let fresh = lastSeenId == 0
-                        ? Array(events.prefix(1))
-                        : events.filter { $0.id > lastSeenId }.sorted { $0.id < $1.id }
+                        ? Array(relevantEvents.prefix(1))
+                        : relevantEvents.filter { $0.id > lastSeenId }.sorted { $0.id < $1.id }
                     for ev in fresh {
                         notifyIfAllowed(event: ev, store: store)
                     }
                     UserDefaults.standard.set(maxId, forKey: lastEventIdKey)
-                } else if manualCheck, let latest = events.first {
+                } else if manualCheck, let latest = relevantEvents.first {
                     notifyIfAllowed(event: latest, store: store)
                 }
             }
 
-            return events.isEmpty ? "Связь ок · событий пока нет" : "Связь ок · событий: \(events.count)"
+            return relevantEvents.isEmpty ? "Связь ок · событий пока нет" : "Связь ок · событий: \(relevantEvents.count)"
         } catch {
             return "Ошибка сети: \(error.localizedDescription)"
+        }
+    }
+
+    private func syncCabinets(baseURL: String, apiKey: String, store: LocalUserStore) async {
+        guard let url = URL(string: "\(baseURL)/rest/v1/school_cabinets?select=class_name,rooms") else {
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        req.setValue(apiKey, forHTTPHeaderField: "apikey")
+        if apiKey.hasPrefix("eyJ") {
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+
+        if let (data, response) = try? await URLSession.shared.data(for: req),
+           let http = response as? HTTPURLResponse,
+           (200...299).contains(http.statusCode),
+           let rows = try? JSONDecoder().decode([SchoolCabinetRowDTO].self, from: data) {
+            var map: [String: [String: String]] = [:]
+            for row in rows {
+                map[row.className.uppercased()] = row.rooms
+            }
+            store.updateCloudCabinets(map)
         }
     }
 
@@ -207,7 +267,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         case "uav_alert", "uav_clear":
             guard store.notifyUAV else { return }
             sendLocal(id: "cloud_\(event.id)", title: event.title, body: event.body ?? "")
-        case "lesson_cancel", "lesson_replace":
+        case "lesson_cancel", "lesson_replace", "room_change":
             guard store.notifyCancellations else { return }
             sendLocal(id: "cloud_\(event.id)", title: event.title, body: event.body ?? "")
         default:
@@ -301,7 +361,7 @@ struct NotificationsSettingsView: View {
                     }
                 ))
 
-                Toggle("Беспилотная опасность (MAX)", isOn: Binding(
+                Toggle("Беспилотная опасность (БПЛА)", isOn: Binding(
                     get: { store.notifyUAV },
                     set: {
                         store.notifyUAV = $0
@@ -311,10 +371,10 @@ struct NotificationsSettingsView: View {
             }
 
             Section(
-                header: Text("Облако Supabase (бот MAX)"),
-                footer: Text("Сюда вставь Project URL и публичный ключ (anon / publishable) из Supabase.")
+                header: Text("Облако Supabase"),
+                footer: Text("Project URL (строго https://) и публичный Anon Key. Ключ хранится в Keychain.")
             ) {
-                TextField("Project URL", text: Binding(
+                TextField("https://xxxxx.supabase.co", text: Binding(
                     get: { store.supabaseURL },
                     set: { store.supabaseURL = $0 }
                 ))
@@ -337,7 +397,7 @@ struct NotificationsSettingsView: View {
                     }
                 } label: {
                     HStack {
-                        Text("Проверить связь с базой")
+                        Text("Проверить связь и загрузить кабинеты")
                         Spacer()
                         if isChecking { ProgressView() }
                     }

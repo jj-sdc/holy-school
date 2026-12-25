@@ -102,6 +102,9 @@ private struct LocalUserPayload: Codable {
     var lessonNotes: [String: String] = [:]
     var lessonPhotos: [String: [String]] = [:]
     var customRooms: [String: String] = [:]
+    var cloudCabinets: [String: [String: String]] = [:]
+    var manualClassName: String? = nil
+    var adminPreviewClass: String? = nil
     var bellPresets: [BellPreset] = [.standard, .shortened]
     var activeBellPresetId: String = BellPreset.standard.id
     var useBellPresetForTimer: Bool = false
@@ -110,12 +113,15 @@ private struct LocalUserPayload: Codable {
     var vacationDate: Date? = nil
     var aiPromptPrefix: String = "Помоги подробно и понятно разобрать домашнее задание:"
     var newYearModeEnabled: Bool = true
+    var uncensoredMode: Bool = false
     var avatarFilename: String? = nil
-    var passcodeHash: String? = nil
     var notifyNewMarks: Bool? = nil
     var notifyCancellations: Bool? = nil
     var notifyUAV: Bool? = nil
     var supabaseURL: String? = nil
+
+    // Legacy поля — только для одноразовой миграции в Keychain
+    var passcodeHash: String? = nil
     var supabaseAnonKey: String? = nil
 }
 
@@ -125,11 +131,28 @@ private struct LocalUserPayload: Codable {
 final class LocalUserStore: ObservableObject {
     static let shared = LocalUserStore()
 
+    static let defaultSupabaseURL = "https://fwtkoezubiottwpsklch.supabase.co"
+    static let defaultSupabaseAnonKey = "sb_publishable_R0bn_xfYk5G_qPIVo9dsVg_m7m5Ps2d"
+
     @Published private var payload: LocalUserPayload
     @Published var avatarImage: UIImage?
+    @Published var detectedClassName: String = ""
+    @Published var detectedSchoolContext: String = ""
 
     private let fileURL: URL
     private let photosDirectoryURL: URL
+
+    var hasCustomSupabase: Bool {
+        !(payload.supabaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var isKrasnodarSchool65: Bool {
+        if adminPreviewClass != nil { return true }
+        let s = detectedSchoolContext.lowercased()
+        let has65 = s.contains("65")
+        let hasKrd = s.contains("краснодар") || s.contains("прикубан") || s.contains("дорожн") || s.contains("2311")
+        return has65 && hasKrd
+    }
 
     private init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -138,8 +161,10 @@ final class LocalUserStore: ObservableObject {
 
         try? FileManager.default.createDirectory(
             at: photosDirectoryURL,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
         )
+        Self.excludeFromBackup(photosDirectoryURL)
 
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode(LocalUserPayload.self, from: data) {
@@ -148,12 +173,72 @@ final class LocalUserStore: ObservableObject {
             self.payload = LocalUserPayload()
         }
 
+        migrateSensitiveFieldsToKeychain()
+
         if let filename = self.payload.avatarFilename {
             self.avatarImage = UIImage(contentsOfFile: photosDirectoryURL.appendingPathComponent(filename).path)
         }
     }
 
-    // MARK: - Name Formatting (no ALL CAPS)
+    private func migrateSensitiveFieldsToKeychain() {
+        var changed = false
+        if let legacyKey = payload.supabaseAnonKey, !legacyKey.isEmpty {
+            if (KeychainManager.shared.loadString(for: .supabaseAnonKey) ?? "").isEmpty {
+                try? KeychainManager.shared.saveString(legacyKey, for: .supabaseAnonKey)
+            }
+            payload.supabaseAnonKey = nil
+            changed = true
+        }
+        if payload.passcodeHash != nil {
+            payload.passcodeHash = nil
+            changed = true
+        }
+        if changed { save() }
+    }
+
+    // MARK: - Active Class & Admin Preview
+
+    var effectiveClassName: String {
+        if let preview = payload.adminPreviewClass?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !preview.isEmpty {
+            return preview.uppercased()
+        }
+        if let manual = payload.manualClassName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !manual.isEmpty {
+            return manual.uppercased()
+        }
+        return detectedClassName.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+
+    var adminPreviewClass: String? {
+        get { payload.adminPreviewClass }
+        set {
+            let clean = newValue?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            payload.adminPreviewClass = (clean?.isEmpty == true) ? nil : clean
+            save()
+        }
+    }
+
+    var manualClassName: String {
+        get { payload.manualClassName ?? "" }
+        set {
+            let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            payload.manualClassName = clean.isEmpty ? nil : clean
+            save()
+        }
+    }
+
+    var availableCloudClasses: [String] {
+        payload.cloudCabinets.keys.sorted()
+    }
+
+    func updateCloudCabinets(_ map: [String: [String: String]]) {
+        guard !map.isEmpty else { return }
+        payload.cloudCabinets = map
+        save()
+    }
+
+    // MARK: - Name Formatting
 
     nonisolated static func formattedFullName(_ raw: String?) -> String {
         guard let raw else { return "Ученик" }
@@ -170,9 +255,7 @@ final class LocalUserStore: ObservableObject {
     nonisolated static func firstName(from raw: String?) -> String {
         let formatted = formattedFullName(raw)
         let parts = formatted.split(separator: " ")
-        if parts.count >= 2 {
-            return String(parts[1])
-        }
+        if parts.count >= 2 { return String(parts[1]) }
         return parts.first.map(String.init) ?? "Ученик"
     }
 
@@ -188,8 +271,10 @@ final class LocalUserStore: ObservableObject {
         guard let jpeg = cropped.jpegData(compressionQuality: 0.85) else { return }
 
         let filename = "avatar_\(UUID().uuidString).jpg"
+        let dest = photoURL(for: filename)
         do {
-            try jpeg.write(to: photoURL(for: filename), options: .atomic)
+            try jpeg.write(to: dest, options: [.atomic, .completeFileProtection])
+            Self.excludeFromBackup(dest)
             payload.avatarFilename = filename
             avatarImage = cropped
             save()
@@ -220,7 +305,7 @@ final class LocalUserStore: ObservableObject {
         }
     }
 
-    // MARK: - New Year Mode
+    // MARK: - Settings & Supabase
 
     var notifyNewMarks: Bool {
         get { payload.notifyNewMarks ?? true }
@@ -238,53 +323,115 @@ final class LocalUserStore: ObservableObject {
     }
 
     var supabaseURL: String {
-        get { payload.supabaseURL ?? "https://fwtkoezubiottwpsklch.supabase.co" }
-        set { payload.supabaseURL = newValue; save() }
-    }
-
-    var supabaseAnonKey: String {
-        get { payload.supabaseAnonKey ?? "" }
-        set { payload.supabaseAnonKey = newValue; save() }
-    }
-    var newYearModeEnabled: Bool {
-        get { payload.newYearModeEnabled }
+        get {
+            let custom = (payload.supabaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !custom.isEmpty { return custom }
+            return isKrasnodarSchool65 ? Self.defaultSupabaseURL : ""
+        }
         set {
-            payload.newYearModeEnabled = newValue
+            let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            payload.supabaseURL = (clean == Self.defaultSupabaseURL) ? nil : clean
             save()
         }
     }
 
-    // MARK: - Passcode (4-digit PIN)
+    var supabaseAnonKey: String {
+        get {
+            let custom = (KeychainManager.shared.loadString(for: .supabaseAnonKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !custom.isEmpty { return custom }
+            return isKrasnodarSchool65 ? Self.defaultSupabaseAnonKey : ""
+        }
+        set {
+            let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean.isEmpty || clean == Self.defaultSupabaseAnonKey {
+                KeychainManager.shared.delete(.supabaseAnonKey)
+            } else {
+                try? KeychainManager.shared.saveString(clean, for: .supabaseAnonKey)
+            }
+            objectWillChange.send()
+        }
+    }
+
+    var newYearModeEnabled: Bool {
+        get { payload.newYearModeEnabled }
+        set { payload.newYearModeEnabled = newValue; save() }
+    }
+
+    var uncensoredMode: Bool {
+        get { payload.uncensoredMode }
+        set { payload.uncensoredMode = newValue; save() }
+    }
+
+    // MARK: - Passcode (Keychain + Random Salt + Lockout)
 
     var isPasscodeEnabled: Bool {
-        payload.passcodeHash != nil
+        KeychainManager.shared.loadString(for: .passcodeHash) != nil
+    }
+
+    var passcodeLockoutRemainingSeconds: Int {
+        guard let until = KeychainManager.shared.loadDouble(for: .passcodeLockoutUntil) else {
+            return 0
+        }
+        return max(0, Int(ceil(until - Date().timeIntervalSince1970)))
     }
 
     func setPasscode(_ pin: String) {
-        payload.passcodeHash = Self.hashPin(pin)
-        save()
+        let salt = UUID().uuidString + UUID().uuidString
+        let hash = Self.stretchedHash(pin: pin, salt: salt)
+        try? KeychainManager.shared.saveString(salt, for: .passcodeSalt)
+        try? KeychainManager.shared.saveString(hash, for: .passcodeHash)
+        KeychainManager.shared.delete(.passcodeFailCount)
+        KeychainManager.shared.delete(.passcodeLockoutUntil)
+        objectWillChange.send()
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
     func clearPasscode() {
-        payload.passcodeHash = nil
-        save()
+        KeychainManager.shared.delete(.passcodeHash)
+        KeychainManager.shared.delete(.passcodeSalt)
+        KeychainManager.shared.delete(.passcodeFailCount)
+        KeychainManager.shared.delete(.passcodeLockoutUntil)
+        objectWillChange.send()
     }
 
     func verifyPasscode(_ pin: String) -> Bool {
-        guard let stored = payload.passcodeHash else { return true }
-        return stored == Self.hashPin(pin)
+        guard passcodeLockoutRemainingSeconds == 0 else { return false }
+        guard let storedHash = KeychainManager.shared.loadString(for: .passcodeHash),
+              let salt = KeychainManager.shared.loadString(for: .passcodeSalt) else {
+            return true
+        }
+
+        let candidate = Self.stretchedHash(pin: pin, salt: salt)
+        if candidate == storedHash {
+            KeychainManager.shared.delete(.passcodeFailCount)
+            KeychainManager.shared.delete(.passcodeLockoutUntil)
+            return true
+        } else {
+            let fails = (KeychainManager.shared.loadInt(for: .passcodeFailCount) ?? 0) + 1
+            KeychainManager.shared.saveInt(fails, for: .passcodeFailCount)
+            if fails >= 5 {
+                let penalty: TimeInterval = fails >= 8 ? 300 : 60
+                KeychainManager.shared.saveDouble(
+                    Date().timeIntervalSince1970 + penalty,
+                    for: .passcodeLockoutUntil
+                )
+            }
+            return false
+        }
     }
 
-    private static func hashPin(_ pin: String) -> String {
-        let salted = "holydiary.pin.v1::" + pin
-        let digest = SHA256.hash(data: Data(salted.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+    private static func stretchedHash(pin: String, salt: String) -> String {
+        var current = Data("\(salt)::\(pin)".utf8)
+        for _ in 0..<10_000 {
+            let digest = SHA256.hash(data: current)
+            current = Data(digest)
+        }
+        return current.map { String(format: "%02x", $0) }.joined()
     }
 
-    // MARK: - Room Resolution (9Б defaults + user overrides)
+    // MARK: - Room Resolution (API -> User Override -> Supabase Cabinets)
 
-    func resolveRoom(subject: String?, date: Date?, apiRoom: String?) -> String? {
+    func resolveRoom(subject: String?, date: Date?, apiRoom: String?, className: String? = nil) -> String? {
         if let raw = apiRoom?.trimmingCharacters(in: .whitespacesAndNewlines),
            !raw.isEmpty, raw != "-", raw != "—" {
             return raw
@@ -296,6 +443,7 @@ final class LocalUserStore: ObservableObject {
 
         let weekday = date.map { MySchoolDateHelper.calendar.component(.weekday, from: $0) } ?? 0
 
+        // 1. Ручной ввод пользователя
         if let weekdayOverride = payload.customRooms["\(normalized)|\(weekday)"], !weekdayOverride.isEmpty {
             return weekdayOverride
         }
@@ -303,7 +451,20 @@ final class LocalUserStore: ObservableObject {
             return subjectOverride
         }
 
-        return Self.defaultRoom9B(normalizedSubject: normalized, weekday: weekday)
+        // 2. Кабинеты из Supabase по классу (только 65 Краснодар или своя база)
+        let targetClass = (className ?? effectiveClassName).uppercased()
+        if (isKrasnodarSchool65 || hasCustomSupabase),
+           let classRooms = payload.cloudCabinets[targetClass] {
+            let canonical = Self.canonicalSubjectKey(normalized)
+            if let dayRoom = classRooms["\(canonical)|\(weekday)"], !dayRoom.isEmpty {
+                return dayRoom
+            }
+            if let defaultRoom = classRooms[canonical], !defaultRoom.isEmpty {
+                return defaultRoom
+            }
+        }
+
+        return nil
     }
 
     func setCustomRoom(_ room: String, for subject: String, weekday: Int? = nil) {
@@ -321,68 +482,22 @@ final class LocalUserStore: ObservableObject {
         save()
     }
 
-    private static func defaultRoom9B(normalizedSubject name: String, weekday: Int) -> String? {
-        if name.contains("физкульт") || name.contains("физическ") {
-            return nil
-        }
-        if name.contains("русск") {
-            switch weekday {
-            case 3: return "208н"
-            case 4: return "203н"
-            case 6: return "215"
-            default: return "215"
-            }
-        }
-        if name.contains("литер") {
-            switch weekday {
-            case 2: return "210"
-            case 4: return "203н"
-            case 6: return "215"
-            default: return "210"
-            }
-        }
-        if name.contains("истор") {
-            switch weekday {
-            case 4: return "208н"
-            case 5: return "308"
-            default: return "308"
-            }
-        }
-        if name.contains("геогр") {
-            switch weekday {
-            case 5: return "306"
-            case 6: return "305"
-            default: return "306"
-            }
-        }
-        if name.contains("хим") || name.contains("разг") || name.contains("важн") {
-            return "112"
-        }
-        if name.contains("физик") {
-            return "109"
-        }
-        if name.contains("алгебр") || name.contains("геометр") || name.contains("матем") || name.contains("вероятн") || name.contains("статист") {
-            return "205"
-        }
-        if name.contains("информ") {
-            return "216/222"
-        }
-        if name.contains("обзр") || name.contains("обж") || name.contains("безопасн") {
-            return "106"
-        }
-        if name.contains("обществ") {
-            return "322"
-        }
-        if name.contains("биолог") {
-            return "107"
-        }
-        if name.contains("англ") || name.contains("иностр") {
-            return "104/105"
-        }
-        if name.contains("труд") || name.contains("технолог") {
-            return "116"
-        }
-        return nil
+    private static func canonicalSubjectKey(_ name: String) -> String {
+        if name.contains("разг") || name.contains("важн") { return "разговоры" }
+        if name.contains("русск") { return "русский" }
+        if name.contains("литер") { return "литература" }
+        if name.contains("алгебр") || name.contains("геометр") || name.contains("матем") || name.contains("вероятн") || name.contains("статист") { return "математика" }
+        if name.contains("истор") { return "история" }
+        if name.contains("геогр") { return "география" }
+        if name.contains("англ") || name.contains("иностр") { return "английский" }
+        if name.contains("физик") { return "физика" }
+        if name.contains("обществ") { return "обществознание" }
+        if name.contains("хим") { return "химия" }
+        if name.contains("биолог") { return "биология" }
+        if name.contains("обзр") || name.contains("обж") || name.contains("безопасн") { return "обзр" }
+        if name.contains("труд") || name.contains("технолог") { return "труд" }
+        if name.contains("информ") { return "информатика" }
+        return name
     }
 
     // MARK: - Homework Completion
@@ -414,7 +529,7 @@ final class LocalUserStore: ObservableObject {
         save()
     }
 
-    // MARK: - Local Homework Photos
+    // MARK: - Local Homework Photos (EXIF stripped + encrypted on disk)
 
     func photoFilenames(for key: String) -> [String] {
         payload.lessonPhotos[key] ?? []
@@ -429,19 +544,19 @@ final class LocalUserStore: ObservableObject {
     }
 
     func addPhoto(_ imageData: Data, for key: String) {
-        let finalData: Data
-        if let image = UIImage(data: imageData),
-           let compressed = image.jpegData(compressionQuality: 0.78) {
-            finalData = compressed
-        } else {
-            finalData = imageData
+        guard let image = UIImage(data: imageData) else { return }
+        let renderer = UIGraphicsImageRenderer(size: image.size)
+        let cleanImage = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: image.size))
         }
+        guard let compressed = cleanImage.jpegData(compressionQuality: 0.78) else { return }
 
         let filename = "\(UUID().uuidString).jpg"
         let destination = photoURL(for: filename)
 
         do {
-            try finalData.write(to: destination, options: .atomic)
+            try compressed.write(to: destination, options: [.atomic, .completeFileProtection])
+            Self.excludeFromBackup(destination)
             var list = payload.lessonPhotos[key] ?? []
             list.append(filename)
             payload.lessonPhotos[key] = list
@@ -469,26 +584,17 @@ final class LocalUserStore: ObservableObject {
 
     var bellPresets: [BellPreset] {
         get { payload.bellPresets }
-        set {
-            payload.bellPresets = newValue
-            save()
-        }
+        set { payload.bellPresets = newValue; save() }
     }
 
     var activeBellPresetId: String {
         get { payload.activeBellPresetId }
-        set {
-            payload.activeBellPresetId = newValue
-            save()
-        }
+        set { payload.activeBellPresetId = newValue; save() }
     }
 
     var useBellPresetForTimer: Bool {
         get { payload.useBellPresetForTimer }
-        set {
-            payload.useBellPresetForTimer = newValue
-            save()
-        }
+        set { payload.useBellPresetForTimer = newValue; save() }
     }
 
     var activeBellPreset: BellPreset {
@@ -514,34 +620,22 @@ final class LocalUserStore: ObservableObject {
 
     var gradeThresholds: GradeThresholds {
         get { payload.gradeThresholds }
-        set {
-            payload.gradeThresholds = newValue
-            save()
-        }
+        set { payload.gradeThresholds = newValue; save() }
     }
 
     var vacationTitle: String {
         get { payload.vacationTitle }
-        set {
-            payload.vacationTitle = newValue
-            save()
-        }
+        set { payload.vacationTitle = newValue; save() }
     }
 
     var vacationDate: Date? {
         get { payload.vacationDate }
-        set {
-            payload.vacationDate = newValue
-            save()
-        }
+        set { payload.vacationDate = newValue; save() }
     }
 
     var aiPromptPrefix: String {
         get { payload.aiPromptPrefix }
-        set {
-            payload.aiPromptPrefix = newValue
-            save()
-        }
+        set { payload.aiPromptPrefix = newValue; save() }
     }
 
     func copyHomeworkForAI(subject: String, homeworkText: String) {
@@ -554,11 +648,36 @@ final class LocalUserStore: ObservableObject {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
+    // MARK: - Wipe Everything
+
+    func wipeAllData() {
+        try? FileManager.default.removeItem(at: fileURL)
+        try? FileManager.default.removeItem(at: photosDirectoryURL)
+        try? FileManager.default.createDirectory(
+            at: photosDirectoryURL,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
+        Self.excludeFromBackup(photosDirectoryURL)
+        payload = LocalUserPayload()
+        avatarImage = nil
+        detectedClassName = ""
+        detectedSchoolContext = ""
+    }
+
     // MARK: - Persistence
 
     private func save() {
         if let data = try? JSONEncoder().encode(payload) {
-            try? data.write(to: fileURL, options: .atomic)
+            try? data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            Self.excludeFromBackup(fileURL)
         }
+    }
+
+    private static func excludeFromBackup(_ url: URL) {
+        var mutable = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutable.setResourceValues(values)
     }
 }

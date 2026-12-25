@@ -8,6 +8,7 @@ final class AppViewModel: ObservableObject {
     @Published var isLocked: Bool
     @Published var isLoading: Bool = false
     @Published var needsManualLogin: Bool = false
+    @Published var loginWithMesh: Bool = false
     @Published var faceIDNeedsRetry: Bool = false
     @Published var statusMessage: String?
     @Published var errorMessage: String?
@@ -33,6 +34,25 @@ final class AppViewModel: ObservableObject {
         self.snapshot = cached
         self.isAuthenticated = authed
         self.isLocked = authed && (faceID || hasPin)
+
+        updateDetectedSchool(from: cached)
+    }
+
+    private func updateDetectedSchool(from snap: DiarySnapshot?) {
+        guard let snap else { return }
+        if let cls = snap.classes.first?.displayClassName, !cls.isEmpty {
+            LocalUserStore.shared.detectedClassName = cls
+        }
+        var parts: [String] = []
+        if let data = try? JSONEncoder().encode(snap.classes),
+           let str = String(data: data, encoding: .utf8) {
+            parts.append(str)
+        }
+        if let data = try? JSONEncoder().encode(snap.student),
+           let str = String(data: data, encoding: .utf8) {
+            parts.append(str)
+        }
+        LocalUserStore.shared.detectedSchoolContext = parts.joined(separator: " ")
     }
 
     func bootstrap() async {
@@ -43,7 +63,6 @@ final class AppViewModel: ObservableObject {
         NotificationManager.shared.configure()
         Task { await NotificationManager.shared.syncCloudEvents(store: LocalUserStore.shared) }
 
-        // Сеть грузим фоном, чтобы не тормозить приветствие и интерфейс
         if KeychainManager.shared.hasActiveSessionCookie() {
             Task { [weak self] in
                 await self?.refreshData()
@@ -80,11 +99,19 @@ final class AppViewModel: ObservableObject {
 
         let result = await BiometricAuthManager.shared.authenticate()
         switch result {
-        case .success, .unavailable:
+        case .success:
             withAnimation(.easeOut(duration: 0.2)) {
                 isLocked = false
             }
             triggerHaptic(.success)
+        case .unavailable:
+            if !LocalUserStore.shared.isPasscodeEnabled {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    isLocked = false
+                }
+            } else {
+                faceIDNeedsRetry = false
+            }
         case .cancelled:
             faceIDNeedsRetry = true
         case .failed(let message):
@@ -92,6 +119,14 @@ final class AppViewModel: ObservableObject {
             faceIDNeedsRetry = true
             triggerHaptic(.error)
         }
+    }
+
+    func verifyOwner(reason: String) async -> Bool {
+        if faceIDEnabled || BiometricAuthManager.shared.canAuthenticate() {
+            let res = await BiometricAuthManager.shared.authenticate(reason: reason)
+            return res == .success
+        }
+        return true
     }
 
     func handleWebLoginSuccess() async {
@@ -116,9 +151,16 @@ final class AppViewModel: ObservableObject {
 
         do {
             let previous = snapshot
-            let fresh = try await MySchoolAPIClient.shared.fetchFullSnapshot()
+            let isMesh = KeychainManager.shared.loadString(for: .diaryProvider) == "mesh"
+            let fresh: DiarySnapshot
+            if isMesh {
+                fresh = try await MeshAPIClient.shared.fetchFullSnapshot()
+            } else {
+                fresh = try await MySchoolAPIClient.shared.fetchFullSnapshot()
+            }
             snapshot = fresh
             isAuthenticated = true
+            updateDetectedSchool(from: fresh)
             DiaryCacheStore.shared.saveSnapshot(fresh)
             NotificationManager.shared.processSnapshotDiff(old: previous, new: fresh, store: LocalUserStore.shared)
             Task { await NotificationManager.shared.syncCloudEvents(store: LocalUserStore.shared) }
@@ -146,6 +188,7 @@ final class AppViewModel: ObservableObject {
             statusMessage = nil
         }
     }
+
     private func handleUnauthorized() async {
         if SilentAutoLoginCoordinator.hasStoredCredentials {
             statusMessage = "Сессия истекла — пробую тихий авто-вход..."
@@ -157,6 +200,7 @@ final class AppViewModel: ObservableObject {
                     let fresh = try await MySchoolAPIClient.shared.fetchFullSnapshot()
                     snapshot = fresh
                     isAuthenticated = true
+                    updateDetectedSchool(from: fresh)
                     DiaryCacheStore.shared.saveSnapshot(fresh)
                     statusMessage = nil
                     triggerHaptic(.success)
@@ -196,17 +240,34 @@ final class AppViewModel: ObservableObject {
     }
 
     func clearAutoLoginCredentials() {
-        KeychainManager.shared.delete(.gosuslugiLogin)
-        KeychainManager.shared.delete(.gosuslugiPassword)
-        KeychainManager.shared.delete(.totpSecret)
+        KeychainManager.shared.clearAutoLogin()
         hasTOTPConfig = false
     }
 
     func logout() async {
         KeychainManager.shared.clearSession()
+        KeychainManager.shared.clearAutoLogin()
         DiaryCacheStore.shared.clear()
         await GosuslugiCookieHelper.clearWebViewData()
 
+        hasTOTPConfig = false
+        snapshot = nil
+        isAuthenticated = false
+        isLocked = false
+        needsManualLogin = false
+        errorMessage = nil
+        statusMessage = nil
+    }
+
+    func wipeAllData() async {
+        KeychainManager.shared.clearAll()
+        DiaryCacheStore.shared.clear()
+        LocalUserStore.shared.wipeAllData()
+        ThemeManager.shared.resetToDefault()
+        await GosuslugiCookieHelper.clearWebViewData()
+
+        faceIDEnabled = false
+        hasTOTPConfig = false
         snapshot = nil
         isAuthenticated = false
         isLocked = false

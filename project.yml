@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
     GENERATE_INFOPLIST_FILE: NO
 
 targets:
@@ -36,8 +36,8 @@ targets:
         BGTaskSchedulerPermittedIdentifiers:
           - com.jjsdc.holydiary.keepalive
         NSFaceIDUsageDescription: "Используется для защиты входа в дневник"
-        NSPhotoLibraryUsageDescription: "Используется для выбора обоев и фото к домашнему заданию"
-        NSCameraUsageDescription: "Используется для съёмки фото домашнего задания"
+        NSPhotoLibraryUsageDescription: "Используется для выбора обоев, аватарки, QR-кодов и фото к ДЗ"
+        NSCameraUsageDescription: "Используется для сканирования QR-кода TOTP и съёмки фото ДЗ"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jjsdc.holydiary

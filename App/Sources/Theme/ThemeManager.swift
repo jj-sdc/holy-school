@@ -1,5 +1,16 @@
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
+
+// MARK: - Safe Web URL Helper
+
+extension URL {
+    var isSafeWebURL: Bool {
+        guard let s = scheme?.lowercased() else { return false }
+        return s == "https" || s == "http"
+    }
+}
 
 // MARK: - Theme Enums
 
@@ -152,12 +163,20 @@ final class ThemeManager: ObservableObject {
     static let appGroupId = "group.com.jjsdc.holydiary"
 
     @Published var config: ThemeConfig {
-        didSet { save() }
+        didSet {
+            save()
+            if oldValue.wallpaperBlur != config.wallpaperBlur {
+                rebuildBlurredWallpaper()
+            }
+        }
     }
     @Published var wallpaperImage: UIImage?
+    @Published var renderedWallpaperImage: UIImage?
 
     private let baseDirectoryURL: URL
     private let configURL: URL
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private var blurTask: Task<Void, Never>?
 
     private init() {
         let containerURL = FileManager.default
@@ -179,6 +198,7 @@ final class ThemeManager: ObservableObject {
         if let filename = config.wallpaperFilename {
             let path = baseDirectoryURL.appendingPathComponent(filename).path
             self.wallpaperImage = UIImage(contentsOfFile: path)
+            rebuildBlurredWallpaper(immediate: true)
         }
     }
 
@@ -238,14 +258,14 @@ final class ThemeManager: ObservableObject {
         }
     }
 
-    // MARK: - Wallpaper
+    // MARK: - Wallpaper & Pre-Blur (No FPS Drop)
 
-    func saveWallpaper(_ data: Data) {
+    func saveWallpaper(_ data: Data, autoTheme: Bool = true) {
         if let old = config.wallpaperFilename {
             try? FileManager.default.removeItem(at: baseDirectoryURL.appendingPathComponent(old))
         }
         guard let img = UIImage(data: data) else { return }
-        let resized = downscaleImage(img, maxSide: 1600)
+        let resized = downscaleImage(img, maxSide: 1400)
         guard let jpeg = resized.jpegData(compressionQuality: 0.85) else { return }
 
         let filename = "wallpaper_\(UUID().uuidString).jpg"
@@ -254,6 +274,10 @@ final class ThemeManager: ObservableObject {
             wallpaperImage = resized
             config.wallpaperFilename = filename
             config.backgroundStyle = .wallpaper
+            rebuildBlurredWallpaper(immediate: true)
+            if autoTheme {
+                applyColorsFromWallpaper()
+            }
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         } catch {
             return
@@ -265,10 +289,157 @@ final class ThemeManager: ObservableObject {
             try? FileManager.default.removeItem(at: baseDirectoryURL.appendingPathComponent(old))
         }
         wallpaperImage = nil
+        renderedWallpaperImage = nil
         config.wallpaperFilename = nil
         if config.backgroundStyle == .wallpaper {
             config.backgroundStyle = .system
         }
+    }
+
+    /// Авто-тема как в ТГ: вытаскивает акцент и цвета градиента прямо из картинки обоев
+    func applyColorsFromWallpaper() {
+        guard let img = wallpaperImage,
+              let palette = extractPalette(from: img) else {
+            return
+        }
+        config.accentHex = palette.accent
+        config.progressHex = palette.accent
+        config.meshColor1Hex = palette.primary
+        config.meshColor2Hex = palette.accent
+        config.meshColor3Hex = palette.dark
+        config.cardStyle = .glass
+        config.cardOpacity = 0.84
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    private func rebuildBlurredWallpaper(immediate: Bool = false) {
+        blurTask?.cancel()
+        guard let source = wallpaperImage else {
+            renderedWallpaperImage = nil
+            return
+        }
+        let radius = config.wallpaperBlur
+        if radius < 0.5 {
+            renderedWallpaperImage = source
+            return
+        }
+
+        let work = { [weak self] in
+            guard let self else { return }
+            let blurred = self.applyGaussianBlur(to: source, radius: radius)
+            Task { @MainActor [weak self] in
+                self?.renderedWallpaperImage = blurred ?? source
+            }
+        }
+
+        if immediate {
+            work()
+        } else {
+            blurTask = Task {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                guard !Task.isCancelled else { return }
+                work()
+            }
+        }
+    }
+
+    private func applyGaussianBlur(to image: UIImage, radius: Double) -> UIImage? {
+        guard let ciImage = CIImage(image: image) else { return nil }
+        let filter = CIFilter.gaussianBlur()
+        filter.inputImage = ciImage.clampedToExtent()
+        filter.radius = Float(radius * 2.2)
+
+        guard let output = filter.outputImage?.cropped(to: ciImage.extent),
+              let cgImage = ciContext.createCGImage(output, from: ciImage.extent) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage, scale: image.scale, orientation: image.imageOrientation)
+    }
+
+    private func extractPalette(from image: UIImage) -> (primary: String, accent: String, dark: String)? {
+        let size = CGSize(width: 24, height: 24)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let small = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let cg = small.cgImage,
+              let data = cg.dataProvider?.data,
+              let ptr = CFDataGetBytePtr(data) else {
+            return nil
+        }
+
+        let bytesPerPixel = max(4, cg.bitsPerPixel / 8)
+        let total = Int(size.width * size.height)
+
+        var rSum = 0.0, gSum = 0.0, bSum = 0.0
+        var bestAccent = UIColor.systemBlue
+        var bestSatScore = -1.0
+
+        for i in 0..<total {
+            let offset = i * bytesPerPixel
+            let r = CGFloat(ptr[offset]) / 255.0
+            let g = CGFloat(ptr[offset + 1]) / 255.0
+            let b = CGFloat(ptr[offset + 2]) / 255.0
+            rSum += Double(r)
+            gSum += Double(g)
+            bSum += Double(b)
+
+            let color = UIColor(red: r, green: g, blue: b, alpha: 1)
+            var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0, a: CGFloat = 0
+            color.getHue(&h, saturation: &s, brightness: &v, alpha: &a)
+
+            let score = Double(s) * Double(v) * (v > 0.35 && v < 0.95 ? 1.2 : 0.6)
+            if score > bestSatScore {
+                bestSatScore = score
+                bestAccent = UIColor(hue: h, saturation: min(1.0, max(0.55, s)), brightness: min(0.95, max(0.65, v)), alpha: 1)
+            }
+        }
+
+        let avgColor = UIColor(
+            red: CGFloat(rSum / Double(total)),
+            green: CGFloat(gSum / Double(total)),
+            blue: CGFloat(bSum / Double(total)),
+            alpha: 1
+        )
+        var ah: CGFloat = 0, asat: CGFloat = 0, ab: CGFloat = 0, aa: CGFloat = 0
+        avgColor.getHue(&ah, saturation: &asat, brightness: &ab, alpha: &aa)
+        let darkColor = UIColor(hue: ah, saturation: min(0.8, asat), brightness: max(0.1, ab * 0.35), alpha: 1)
+
+        return (
+            primary: Color(avgColor).toThemeHex(),
+            accent: Color(bestAccent).toThemeHex(),
+            dark: Color(darkColor).toThemeHex()
+        )
+    }
+
+    // MARK: - Shareable Theme Code (Telegram-style)
+
+    func exportThemeCode() -> String {
+        var shareable = config
+        shareable.wallpaperFilename = nil
+        if shareable.backgroundStyle == .wallpaper {
+            shareable.backgroundStyle = .mesh
+        }
+        guard let data = try? JSONEncoder().encode(shareable) else { return "" }
+        return "holydiary-theme:" + data.base64EncodedString()
+    }
+
+    @discardableResult
+    func importThemeCode(_ raw: String) -> Bool {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base64 = clean.hasPrefix("holydiary-theme:")
+            ? String(clean.dropFirst("holydiary-theme:".count))
+            : clean
+
+        guard let data = Data(base64Encoded: base64),
+              var decoded = try? JSONDecoder().decode(ThemeConfig.self, from: data) else {
+            return false
+        }
+        decoded.wallpaperFilename = config.wallpaperFilename
+        config = decoded
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        return true
     }
 
     // MARK: - Presets & Reset
@@ -364,13 +535,12 @@ struct AppThemeBackgroundView: View {
                 meshBackground
 
             case .wallpaper:
-                if let img = theme.wallpaperImage {
+                if let img = theme.renderedWallpaperImage ?? theme.wallpaperImage {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .clipped()
-                        .blur(radius: theme.config.wallpaperBlur, opaque: true)
                         .overlay(Color.black.opacity(theme.config.wallpaperDim))
                 } else {
                     Color(.systemGroupedBackground)

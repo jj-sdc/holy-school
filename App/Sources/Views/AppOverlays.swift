@@ -23,7 +23,7 @@ struct SnowfallOverlayView: View {
 
     private let flakes: [Flake]
 
-    init(density: Int = 34, seedOffset: Int = 0) {
+    init(density: Int = 26, seedOffset: Int = 0) {
         self.density = density
         self.seedOffset = seedOffset
         self.flakes = (0..<density).map { i in
@@ -125,6 +125,7 @@ struct WelcomeGreetingOverlay: View {
     let firstName: String
     let hasRecentTwo: Bool
     let isNewYearMode: Bool
+    var isUncensored: Bool = false
     let onDismiss: () -> Void
 
     @State private var greetingText: String = ""
@@ -135,30 +136,36 @@ struct WelcomeGreetingOverlay: View {
         { "Приветствую, \($0)" },
         { "Здарова, \($0)" },
         { "О, \($0) зашёл" },
-        { "Ну чё, \($0), погнали" },
         { "С возвращением, \($0)" },
-        { "Йоу, \($0)" },
-        { "Опять грызть гранит, \($0)?" },
         { "Салют, \($0)" },
         { "На месте, \($0)?" }
     ]
 
-    private static let badMarkFooters: [String] = [
-        "Тебе пиздец дома...",
+    private static let badMarkFootersClean: [String] = [
+        "Сегодня прилетела двойка, крепись...",
         "Советую не открывать оценки при родителях...",
+        "Зато характер закаляется...",
+        "Пахнет серьёзным разговором дома..."
+    ]
+
+    private static let badMarkFootersSpicy: [String] = [
+        "Тебе пиздец дома...",
         "Там двойка прилетела, крепись...",
-        "Маме лучше сегодня на глаза не попадаться...",
         "Проверь, не сменили ли дома замок...",
-        "Ну... зато характер закаляется...",
         "Пахнет лишением компа, брат..."
     ]
 
-    private static let chillFooters: [String] = [
-        "Двоек вроде нет, живём...",
-        "Пока без проёбов, красава...",
+    private static let chillFootersClean: [String] = [
+        "Двоек сегодня нет, живём...",
         "Дома сегодня без допроса...",
         "Можно дышать спокойно...",
         "Полёт нормальный..."
+    ]
+
+    private static let chillFootersSpicy: [String] = [
+        "Пока без проёбов, красава...",
+        "Двоек вроде нет, живём...",
+        "Дома сегодня без допроса..."
     ]
 
     var body: some View {
@@ -203,18 +210,20 @@ struct WelcomeGreetingOverlay: View {
             let pick = Self.greetings.randomElement() ?? Self.greetings[0]
             greetingText = pick(firstName)
             if hasRecentTwo {
-                bottomText = Self.badMarkFooters.randomElement() ?? "Тебе пиздец дома..."
+                let pool = isUncensored ? Self.badMarkFootersSpicy : Self.badMarkFootersClean
+                bottomText = pool.randomElement() ?? ""
             } else {
-                bottomText = Self.chillFooters.randomElement() ?? ""
+                let pool = isUncensored ? Self.chillFootersSpicy : Self.chillFootersClean
+                bottomText = pool.randomElement() ?? ""
             }
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
                 appear = true
             }
         }
     }
 }
 
-// MARK: - Lock Screen (Seamless Face ID + Custom Glass Passcode)
+// MARK: - Lock Screen (Seamless Face ID + Custom Glass Passcode + Brute-Force Lockout)
 
 struct AppLockOverlayView: View {
     @ObservedObject var viewModel: AppViewModel
@@ -223,69 +232,79 @@ struct AppLockOverlayView: View {
     @State private var enteredPin: String = ""
     @State private var wrongAttempt = false
 
-    private var firstName: String {
-        LocalUserStore.firstName(from: viewModel.snapshot?.student.fullName)
-    }
-
     var body: some View {
         ZStack {
             if store.isPasscodeEnabled {
                 CustomPasscodeBackdrop()
 
-                VStack(spacing: 24) {
-                    Spacer()
+                TimelineView(.periodic(from: .now, by: 1.0)) { _ in
+                    let lockoutSec = store.passcodeLockoutRemainingSeconds
+                    let isLockedOut = lockoutSec > 0
 
-                    VStack(spacing: 14) {
-                        if let img = store.avatarImage {
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 68, height: 68)
-                                .clipShape(Circle())
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 2)
-                                )
-                                .shadow(color: Color.accentColor.opacity(0.22), radius: 14)
-                        } else {
-                            ZStack {
-                                Circle()
-                                    .fill(Color.accentColor.opacity(0.16))
+                    VStack(spacing: 24) {
+                        Spacer()
+
+                        VStack(spacing: 14) {
+                            if let img = store.avatarImage {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFill()
                                     .frame(width: 68, height: 68)
-                                Image(systemName: "lock.fill")
-                                    .font(.title2.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
+                                    .clipShape(Circle())
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 2)
+                                    )
+                                    .shadow(color: Color.accentColor.opacity(0.22), radius: 14)
+                            } else {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.accentColor.opacity(0.16))
+                                        .frame(width: 68, height: 68)
+                                    Image(systemName: "lock.fill")
+                                        .font(.title2.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+
+                            VStack(spacing: 4) {
+                                Text("holy diary")
+                                    .font(.system(.title3, design: .rounded, weight: .bold))
+                                if isLockedOut {
+                                    Text("Слишком много попыток · подожди \(lockoutSec) сек")
+                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.red)
+                                } else {
+                                    Text("Введи код-пароль")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
 
-                        VStack(spacing: 4) {
-                            Text("holy diary")
-                                .font(.system(.title3, design: .rounded, weight: .bold))
-                            Text("Введи код-пароль")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                        }
+                        CustomPinIndicators(count: enteredPin.count, isError: wrongAttempt || isLockedOut)
+                            .padding(.top, 4)
+
+                        Spacer()
+
+                        CustomGlassKeypad(
+                            showBiometrics: viewModel.faceIDEnabled,
+                            biometryIcon: BiometricAuthManager.shared.biometryDisplayName == "Face ID" ? "faceid" : "touchid",
+                            onDigit: { digit in
+                                guard !isLockedOut else { return }
+                                appendDigit(digit)
+                            },
+                            onDelete: deleteDigit,
+                            onBiometrics: {
+                                Task { await viewModel.unlockWithBiometrics() }
+                            }
+                        )
+                        .opacity(isLockedOut ? 0.45 : 1.0)
+                        .padding(.bottom, 34)
                     }
-
-                    CustomPinIndicators(count: enteredPin.count, isError: wrongAttempt)
-                        .padding(.top, 4)
-
-                    Spacer()
-
-                    CustomGlassKeypad(
-                        showBiometrics: viewModel.faceIDEnabled,
-                        biometryIcon: BiometricAuthManager.shared.biometryDisplayName == "Face ID" ? "faceid" : "touchid",
-                        onDigit: appendDigit,
-                        onDelete: deleteDigit,
-                        onBiometrics: {
-                            Task { await viewModel.unlockWithBiometrics() }
-                        }
-                    )
-                    .padding(.bottom, 34)
+                    .padding(.horizontal, 24)
                 }
-                .padding(.horizontal, 24)
             } else {
-                // Только Face ID: без плашек "заблокирован", просто чистый блюр
                 Rectangle()
                     .fill(.ultraThinMaterial)
                     .ignoresSafeArea()
@@ -312,7 +331,7 @@ struct AppLockOverlayView: View {
     }
 
     private func appendDigit(_ digit: String) {
-        guard enteredPin.count < 4 else { return }
+        guard enteredPin.count < 4, store.passcodeLockoutRemainingSeconds == 0 else { return }
         wrongAttempt = false
         enteredPin.append(digit)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
