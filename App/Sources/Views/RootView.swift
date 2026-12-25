@@ -463,8 +463,12 @@ private struct WebLoginSheetView: View {
                         }
                     )
                 }
-                
-            .navigationTitle(isUncensored ? "Вход (терпим)" : "Вход через Госуслуги")
+            }
+            .navigationTitle(
+                viewModel.loginWithMesh
+                ? "Вход в МЭШ"
+                : (isUncensored ? "Вход (терпим)" : "Вход через Госуслуги")
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
