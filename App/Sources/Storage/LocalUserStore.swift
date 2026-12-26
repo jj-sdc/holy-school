@@ -138,6 +138,7 @@ final class LocalUserStore: ObservableObject {
     @Published var avatarImage: UIImage?
     @Published var detectedClassName: String = ""
     @Published var detectedSchoolContext: String = ""
+    @Published var detectedRegion: String = ""
 
     private let fileURL: URL
     private let photosDirectoryURL: URL
@@ -150,8 +151,20 @@ final class LocalUserStore: ObservableObject {
         if adminPreviewClass != nil { return true }
         let s = detectedSchoolContext.lowercased()
         let has65 = s.contains("65")
-        let hasKrd = s.contains("краснодар") || s.contains("прикубан") || s.contains("дорожн") || s.contains("2311")
-        return has65 && hasKrd
+        let reg = detectedRegion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isKrdRegion = reg == "23" || reg.hasPrefix("23")
+        let hasKrdText = s.contains("краснодар")
+            || s.contains("прикубан")
+            || s.contains("дорожн")
+            || s.contains("2311")
+            || s.contains("\"student_region\":\"23\"")
+            || s.contains("\"student_region\":23")
+        return has65 && (isKrdRegion || hasKrdText || reg.isEmpty)
+    }
+
+    var isUsingDefaultSchool65Cloud: Bool {
+        let customKey = (KeychainManager.shared.loadString(for: .supabaseAnonKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return customKey.isEmpty && (isKrasnodarSchool65 || supabaseURL == Self.defaultSupabaseURL)
     }
 
     private init() {
@@ -339,7 +352,10 @@ final class LocalUserStore: ObservableObject {
         get {
             let custom = (KeychainManager.shared.loadString(for: .supabaseAnonKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !custom.isEmpty { return custom }
-            return isKrasnodarSchool65 ? Self.defaultSupabaseAnonKey : ""
+            if isKrasnodarSchool65 || supabaseURL == Self.defaultSupabaseURL {
+                return Self.defaultSupabaseAnonKey
+            }
+            return ""
         }
         set {
             let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -443,7 +459,6 @@ final class LocalUserStore: ObservableObject {
 
         let weekday = date.map { MySchoolDateHelper.calendar.component(.weekday, from: $0) } ?? 0
 
-        // 1. Ручной ввод пользователя
         if let weekdayOverride = payload.customRooms["\(normalized)|\(weekday)"], !weekdayOverride.isEmpty {
             return weekdayOverride
         }
@@ -451,7 +466,6 @@ final class LocalUserStore: ObservableObject {
             return subjectOverride
         }
 
-        // 2. Кабинеты из Supabase по классу (только 65 Краснодар или своя база)
         let targetClass = (className ?? effectiveClassName).uppercased()
         if (isKrasnodarSchool65 || hasCustomSupabase),
            let classRooms = payload.cloudCabinets[targetClass] {
@@ -663,6 +677,7 @@ final class LocalUserStore: ObservableObject {
         avatarImage = nil
         detectedClassName = ""
         detectedSchoolContext = ""
+        detectedRegion = ""
     }
 
     // MARK: - Persistence

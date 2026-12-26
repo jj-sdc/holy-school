@@ -34,10 +34,7 @@ struct RootView: View {
         ZStack {
             AppThemeBackgroundView(theme: theme)
 
-            if store.newYearModeEnabled {
-                SnowfallOverlayView(density: 24)
-                    .ignoresSafeArea(edges: .bottom)
-            }
+            
 
             if viewModel.isAuthenticated {
                 ZStack {
@@ -85,12 +82,14 @@ struct RootView: View {
                 LoginLandingView(viewModel: viewModel, isUncensored: store.uncensoredMode)
             }
 
-            if showConfetti {
-                ConfettiBurstOverlay(seedId: confettiTriggerId)
+            if store.newYearModeEnabled {
+                SnowfallOverlayView(density: 24)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
-                    .zIndex(15)
+                    .zIndex(5)
             }
+
+            if showConfetti {
 
             if showWelcomeSplash && !viewModel.isLocked {
                 WelcomeGreetingOverlay(

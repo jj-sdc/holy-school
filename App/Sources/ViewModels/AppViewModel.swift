@@ -43,6 +43,7 @@ final class AppViewModel: ObservableObject {
         if let cls = snap.classes.first?.displayClassName, !cls.isEmpty {
             LocalUserStore.shared.detectedClassName = cls
         }
+        LocalUserStore.shared.detectedRegion = snap.student.studentRegion?.value ?? ""
         var parts: [String] = []
         if let data = try? JSONEncoder().encode(snap.classes),
            let str = String(data: data, encoding: .utf8) {
@@ -53,6 +54,17 @@ final class AppViewModel: ObservableObject {
             parts.append(str)
         }
         LocalUserStore.shared.detectedSchoolContext = parts.joined(separator: " ")
+
+        let schoolName = snap.classes.first?.shortName ?? "nil"
+        AppLogger.shared.log(
+            "SCHOOL",
+            "class=\(LocalUserStore.shared.detectedClassName) · region=\(LocalUserStore.shared.detectedRegion) · name=\(schoolName) · is65=\(LocalUserStore.shared.isKrasnodarSchool65)"
+        )
+        let razg = snap.lessons.filter { ($0.subjectName ?? "").lowercased().contains("разг") || ($0.subjectName ?? "").lowercased().contains("важн") }
+        AppLogger.shared.log("LESSONS", "total=\(snap.lessons.count) · разговоры_в_API=\(razg.count)")
+        for l in razg.prefix(5) {
+            AppLogger.shared.log("RAZG", "subj=\(l.subjectName ?? "?") · start=\(l.startDatetime ?? "nil") · active=\(l.active?.value.description ?? "nil")")
+        }
     }
 
     func bootstrap() async {

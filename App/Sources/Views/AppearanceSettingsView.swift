@@ -257,6 +257,8 @@ struct AppearanceSettingsView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 100, for: .scrollContent)
         .navigationTitle("Внешка")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: wallpaperPickerItem) { _, newItem in
@@ -438,6 +440,8 @@ private struct SubjectEmojiEditorView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 100, for: .scrollContent)
         .navigationTitle("Эмодзи предметов")
         .navigationBarTitleDisplayMode(.inline)
     }

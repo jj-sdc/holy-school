@@ -428,6 +428,8 @@ private struct BellsSettingsView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 100, for: .scrollContent)
         .navigationTitle("Звонки и таймер")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -482,6 +484,8 @@ private struct ThresholdsSettingsView: View {
                 )
             }
         }
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 100, for: .scrollContent)
         .navigationTitle("Пороги оценок")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -503,6 +507,8 @@ private struct AIPromptSettingsView: View {
                 .lineLimit(3...6)
             }
         }
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 100, for: .scrollContent)
         .navigationTitle("Кнопка «Для ИИ»")
         .navigationBarTitleDisplayMode(.inline)
     }

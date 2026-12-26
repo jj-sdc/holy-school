@@ -141,14 +141,23 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let apiKey = store.supabaseAnonKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        AppLogger.shared.log(
+            "CLOUD",
+            "Sync start · class=\(store.effectiveClassName) · is65=\(store.isKrasnodarSchool65) · urlEmpty=\(baseURL.isEmpty) · keyEmpty=\(apiKey.isEmpty)"
+        )
+
         guard !baseURL.isEmpty, !apiKey.isEmpty else {
+            AppLogger.shared.log("CLOUD", "Aborted: empty URL or AnonKey")
             return "Укажи URL и ключ Supabase"
         }
 
         guard baseURL.lowercased().hasPrefix("https://"),
               let eventsURL = URL(string: "\(baseURL)/rest/v1/school_events?is_active=eq.true&order=id.desc&limit=40") else {
+            AppLogger.shared.log("CLOUD", "Aborted: invalid URL \(baseURL)")
             return "URL Supabase должен начинаться с https://"
         }
+
+        let cabCount = await syncCabinets(baseURL: baseURL, apiKey: apiKey, store: store)
 
         var req = URLRequest(url: eventsURL)
         req.timeoutInterval = 12
@@ -157,29 +166,27 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
 
-        // Параллельно подтягиваем кабинеты
-        Task { await syncCabinets(baseURL: baseURL, apiKey: apiKey, store: store) }
-
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse else {
+                AppLogger.shared.log("CLOUD", "Events: empty HTTP response")
                 return "Нет ответа от Supabase"
             }
             guard (200...299).contains(http.statusCode) else {
+                let raw = String(data: data, encoding: .utf8) ?? ""
+                AppLogger.shared.log("CLOUD", "Events HTTP \(http.statusCode): \(raw.prefix(200))")
                 return "Ошибка Supabase: HTTP \(http.statusCode)"
             }
 
             let allEvents = try JSONDecoder().decode([SchoolEventDTO].self, from: data)
             let myClass = store.effectiveClassName
 
-            // Актуальный статус БПЛА (общий для всей школы)
             if let latestUAV = allEvents.first(where: { $0.eventType == "uav_alert" || $0.eventType == "uav_clear" }) {
                 activeUAVAlert = (latestUAV.eventType == "uav_alert") ? latestUAV : nil
             } else {
                 activeUAVAlert = nil
             }
 
-            // Отмены, замены и смены кабинетов для нашего класса (или ALL)
             let relevantEvents = allEvents.filter { ev in
                 let tc = (ev.targetClass ?? "ALL").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
                 if tc.isEmpty || tc == "ALL" { return true }
@@ -192,7 +199,11 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
                 $0.eventType == "room_change"
             }
 
-            // Локальные пуши по новым событиям
+            AppLogger.shared.log(
+                "CLOUD",
+                "Events HTTP 200 · total=\(allEvents.count) · for[\(myClass)]=\(cloudLessonEvents.count) · cabinetsClasses=\(cabCount)"
+            )
+
             let lastSeenId = UserDefaults.standard.integer(forKey: lastEventIdKey)
             if let maxId = relevantEvents.map(\.id).max() {
                 if maxId > lastSeenId {
@@ -208,15 +219,16 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
                 }
             }
 
-            return relevantEvents.isEmpty ? "Связь ок · событий пока нет" : "Связь ок · событий: \(relevantEvents.count)"
+            return "Связь ок · событий: \(relevantEvents.count) · классов каб.: \(cabCount)"
         } catch {
+            AppLogger.shared.log("CLOUD", "Events error: \(error.localizedDescription)")
             return "Ошибка сети: \(error.localizedDescription)"
         }
     }
 
-    private func syncCabinets(baseURL: String, apiKey: String, store: LocalUserStore) async {
+    private func syncCabinets(baseURL: String, apiKey: String, store: LocalUserStore) async -> Int {
         guard let url = URL(string: "\(baseURL)/rest/v1/school_cabinets?select=class_name,rooms") else {
-            return
+            return 0
         }
         var req = URLRequest(url: url)
         req.timeoutInterval = 12
@@ -225,32 +237,51 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
 
-        if let (data, response) = try? await URLSession.shared.data(for: req),
-           let http = response as? HTTPURLResponse,
-           (200...299).contains(http.statusCode),
-           let rows = try? JSONDecoder().decode([SchoolCabinetRowDTO].self, from: data) {
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                AppLogger.shared.log("CABINETS", "Empty HTTP response")
+                return 0
+            }
+            guard (200...299).contains(http.statusCode) else {
+                let raw = String(data: data, encoding: .utf8) ?? ""
+                AppLogger.shared.log("CABINETS", "HTTP \(http.statusCode): \(raw.prefix(200))")
+                return 0
+            }
+            let rows = try JSONDecoder().decode([SchoolCabinetRowDTO].self, from: data)
             var map: [String: [String: String]] = [:]
             for row in rows {
                 map[row.className.uppercased()] = row.rooms
             }
             store.updateCloudCabinets(map)
+            AppLogger.shared.log("CABINETS", "Loaded \(rows.count) classes: \(map.keys.sorted().joined(separator: ", "))")
+            return rows.count
+        } catch {
+            AppLogger.shared.log("CABINETS", "Decode/Net error: \(error.localizedDescription)")
+            return 0
         }
     }
 
     func lessonEvent(for date: Date, subject: String) -> SchoolEventDTO? {
         let dayKey = MySchoolDateHelper.dayKey(for: date)
-        let target = subject.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let target = Self.normalizeSubject(subject)
 
         return cloudLessonEvents.first { ev in
             if let evDate = ev.targetDate, !evDate.isEmpty, evDate != dayKey {
                 return false
             }
-            guard let evSubj = ev.subjectName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                  !evSubj.isEmpty else {
+            guard let rawSubj = ev.subjectName, !rawSubj.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return false
             }
+            let evSubj = Self.normalizeSubject(rawSubj)
             return target.contains(evSubj) || evSubj.contains(target)
         }
+    }
+
+    private static func normalizeSubject(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "ё", with: "е")
     }
 
     func sendTestNotification() {
@@ -372,7 +403,11 @@ struct NotificationsSettingsView: View {
 
             Section(
                 header: Text("Облако Supabase"),
-                footer: Text("Project URL (строго https://) и публичный Anon Key. Ключ хранится в Keychain.")
+                footer: Text(
+                    store.isUsingDefaultSchool65Cloud
+                        ? "Активен встроенный пресет школы №65 (Краснодар). Свой ключ вводить не нужно."
+                        : "Project URL (строго https://) и публичный Anon Key. Ключ хранится в Keychain."
+                )
             ) {
                 TextField("https://xxxxx.supabase.co", text: Binding(
                     get: { store.supabaseURL },
@@ -416,6 +451,8 @@ struct NotificationsSettingsView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 100, for: .scrollContent)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Уведомления")
         .navigationBarTitleDisplayMode(.inline)
