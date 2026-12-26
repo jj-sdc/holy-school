@@ -29,7 +29,7 @@ struct RootView: View {
             && !viewModel.isLocked
             && (viewModel.faceIDEnabled || store.isPasscodeEnabled)
     }
-
+}
     var body: some View {
         ZStack {
             AppThemeBackgroundView(theme: theme)
