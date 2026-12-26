@@ -161,7 +161,7 @@ struct RootView: View {
                 }
             }
         }
-    }
+    }   
 
     private func currentFiveMarksCount() -> Int {
         viewModel.snapshot?.marks.filter { $0.numericValue == 5 }.count ?? 0
